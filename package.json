@@ -1,0 +1,19 @@
+{
+  "name": "dynopill-docs",
+  "private": true,
+  "scripts": {
+    "build": "node bundle.cjs"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "esbuild": "0.27.3",
+    "fflate": "0.8.2",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "5.4.624",
+    "tesseract.js": "6.0.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.57.0",
+    "prettier": "3.7.4"
+  }
+}

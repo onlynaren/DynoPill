@@ -1,0 +1,9 @@
+/target/
+/node_modules/
+*.log
+*.tmp
+*.pdb
+*.zip
+Thumbs.db
+.DS_Store
+.vscode/

@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'wasm-unsafe-eval' 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+  />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>DynoPill · Document studio</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f3f4f0;
+      color: #202822;
+      font:
+        14px "Segoe UI",
+        sans-serif;
+    }
+    header,
+    nav,
+    footer,
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    header {
+      background: #141a18;
+      color: white;
+      padding: 16px 4%;
+      gap: 16px;
+    }
+    header b {
+      font-size: 18px;
+    }
+    header i {
+      width: 40px;
+      height: 15px;
+      background: #baf6c9;
+      border-radius: 30px;
+    }
+    header span {
+      color: #bdd0c7;
+    }
+    button,
+    select,
+    input {
+      border: 1px solid #d6dbd6;
+      background: white;
+      padding: 10px 14px;
+      border-radius: 9px;
+      font: inherit;
+      color: inherit;
+      max-width: 100%;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover {
+      border-color: #23845a;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+    button.primary {
+      background: #15593f;
+      color: white;
+      border: 1px solid transparent;
+      font-weight: 600;
+    }
+    header button {
+      color: #174631;
+      margin-left: auto;
+    }
+    nav,
+    footer {
+      padding: 14px 4%;
+      background: white;
+      border-bottom: 1px solid #ddd;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 180px minmax(0, 1fr) 275px;
+      height: calc(100vh - 198px);
+      min-height: 430px;
+    }
+    aside,
+    section {
+      overflow: auto;
+      padding: 20px;
+    }
+    aside {
+      background: #fff;
+    }
+    aside button {
+      width: 100%;
+      margin-bottom: 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    aside canvas {
+      max-width: 100%;
+      display: block;
+      margin: auto;
+    }
+    button.sel {
+      border: 2px solid #21865b;
+      background: #eefbf3;
+    }
+    section {
+      display: grid;
+      place-items: center;
+      background: radial-gradient(#ced6d0 0.8px, transparent 0.8px) 0 0/16px
+        16px;
+    }
+    #paper {
+      box-shadow: 0 8px 30px #102b201a;
+      background: white;
+    }
+    #welcome {
+      text-align: center;
+      max-width: 450px;
+      background: #ffffffdc;
+      border: 1px dashed #779a87;
+      padding: 42px;
+      border-radius: 20px;
+    }
+    h1 {
+      font: 600 30px/1.15 "Segoe UI";
+      letter-spacing: -1px;
+      margin: 0;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 0 0 14px;
+    }
+    p {
+      line-height: 1.6;
+      color: #506359;
+    }
+    aside input,
+    aside select {
+      width: 100%;
+      margin-bottom: 12px;
+    }
+    footer {
+      justify-content: space-between;
+      color: #415b50;
+      font-size: 13px;
+    }
+    hr {
+      margin: 20px 0;
+      border: 0;
+      border-top: 1px solid #ddd;
+    }
+    small {
+      color: #507763;
+    }
+    #status {
+      max-width: 65%;
+    }
+    @media (max-width: 850px) {
+      main {
+        grid-template-columns: 100px minmax(0, 1fr);
+        height: auto;
+      }
+      section {
+        min-height: 420px;
+      }
+      aside:last-child {
+        grid-column: 1/-1;
+      }
+      aside {
+        padding: 10px;
+      }
+    }
+  </style>
+  <header>
+    <i></i><b>DynoPill</b><span>Document studio</span
+    ><button id="add">＋ Add files</button
+    ><input
+      hidden
+      type="file"
+      multiple
+      id="files"
+      accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.png,.jpeg,.jpg,.webp"
+    />
+  </header>
+  <nav>
+    <button id="undo">Undo</button><button id="redo">Redo</button
+    ><button id="left">← Earlier</button><button id="right">Later →</button
+    ><button id="rotate">Rotate 90°</button
+    ><button id="remove">Remove page</button
+    ><select id="zoom" aria-label="Zoom">
+      <option value="0">Fit page</option>
+      <option>50%</option>
+      <option>100%</option>
+      <option>150%</option>
+    </select>
+  </nav>
+  <main>
+    <aside>
+      <h2 id="count">Pages</h2>
+      <div id="pages"></div>
+    </aside>
+    <section id="stage">
+      <div id="welcome">
+        <h1>Drop your documents here</h1>
+        <p>
+          Combine PDFs and images, arrange pages or extract text. Read DOCX,
+          PPTX, XLSX, Markdown and TXT as plain text.
+        </p>
+        <button class="primary" id="browse">Choose files</button>
+      </div>
+      <canvas hidden id="paper"></canvas>
+    </section>
+    <aside>
+      <h2>Page note</h2>
+      <input
+        id="note"
+        maxlength="90"
+        placeholder="Add a footer…"
+        aria-label="Page note"
+      /><button id="apply">Apply to this page</button
+      ><small>Notes are visible overlays. Never use them for redaction.</small>
+      <hr />
+      <button id="ocr">Read page · English OCR</button
+      ><textarea
+        id="transcript"
+        aria-label="OCR transcript"
+        rows="5"
+        style="width: 100%"
+        hidden
+      ></textarea
+      ><button id="correct" hidden>Use corrected text</button>
+      <hr />
+      <h2>Export a copy</h2>
+      <label>Pages<input id="range" placeholder="All, or 1-3, 5" /></label
+      ><select id="format" aria-label="Export format">
+        <option>PDF</option>
+        <option>Markdown</option>
+        <option>TXT</option>
+        <option>HTML</option>
+        <option value="CSV">CSV · current sheet</option>
+        <option>DOCX</option>
+        <option>PNG</option>
+        <option>JPEG</option>
+        <option>WebP</option>
+        <option>Split PDF</option>
+      </select>
+      <button class="primary" id="save">Export</button
+      ><button id="cancel" hidden>Cancel</button>
+      <p>
+        PDF export flattens pages. Signatures, forms, links and selectable text
+        are lost. Text exports use reading order estimates and omit graphics.
+        Slides and sheets use text only. CSV exports the selected sheet’s stored
+        values without recalculating formulas. Image exports strip metadata.
+      </p>
+      <button id="reset">Clear workspace</button>
+    </aside>
+  </main>
+  <footer>
+    <span role="status" id="status"
+      >Ready · Up to 50 pages and 32 MiB of input</span
+    ><span>Local processing · Close this tab separately for privacy</span>
+  </footer>
+  <!--bundle-->
+</html>
