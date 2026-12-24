@@ -35,9 +35,9 @@ public class DynoPillSettings:Window{
     TextBlock saved=Text("Saved locally",12,muted),clock,caption;
     Border pill;
     Grid preview;
-    Button[] tabs=new Button[5];
-    string[] names={"General","Appearance","Features","Behaviour","Home"};
-    string[] icons={"\uE713","\uE790","\uE8FD","\uE962","\uE80F"};
+    string[] names={"General","Appearance","Features","Behaviour","Home","User Guide"};
+    string[] icons={"\uE713","\uE790","\uE8FD","\uE962","\uE80F","\uE897"};
+    Button[] tabs;
     int page;
     DispatcherTimer debounce=new DispatcherTimer(),ticker=new DispatcherTimer();
     bool dirty;
@@ -220,7 +220,9 @@ public class DynoPillSettings:Window{
         Range("expiry","History lifetime",1,2880,1,2880," minutes","Pinned clipboard items expire too. 2880 minutes = 2 days.");
         Heading("Dashboard");Switch("battery","Show battery in the header",true);
         Switch("alerts","Show dashboard notifications",true);
-        Heading("Privacy");Add(main,Text("Capture starts on by default and can be paused in Clipboard. Privacy mode clears session data and pauses capture. Use Ctrl + Alt + P to resume.",14,muted));
+        Heading("Privacy");
+        Switch("privacy_on_lock","Enter Privacy Mode when Windows locks",true,"When enabled, locking Windows pauses clipboard capture and clears in-memory clipboard and Shelf items. Use Ctrl + Alt + P after unlocking to resume.");
+        Add(main,Text("Use Ctrl + Alt + P to toggle Privacy Mode manually.",14,muted));
     }
     void Behaviour(){
         Heading("Pointer");Switch("hover","Open on hover",true);
@@ -280,17 +282,74 @@ public class DynoPillSettings:Window{
         }
         foreach(int i in Enumerable.Range(0,5).Except(order))Setting(cards[i],Btn("+ Add card",()=>{order.Add(i);Change(order);}));
     }
+    Border GuideCard(string title,string detail,string[] keys,bool featured){
+        var content=new StackPanel();
+        var label=Text(title,featured?17:14,white,true);
+        Add(content,label);
+        var body=Text(detail,14,"#C8CAD2");
+        body.Margin=new Thickness(0,6,0,0);
+        Add(content,body);
+        if(keys.Length>0){
+            var shortcut=new WrapPanel{Margin=new Thickness(0,10,0,0)};
+            foreach(var key in keys){
+                var cap=Box(Text(key,12,white,true),"#343641",0,5);
+                cap.Padding=new Thickness(7,3,7,3);
+                cap.Margin=new Thickness(0,0,5,3);
+                Add(shortcut,cap);
+            }
+            Add(content,shortcut);
+        }
+        var card=Box(content,featured?"#202B3D":"#1D1E23",14,12);
+        card.BorderBrush=Paint(featured?"#42597B":"#303139");
+        card.BorderThickness=new Thickness(1);
+        return card;
+    }
+    void GuideTip(string title,string detail,params string[] keys){
+        var card=GuideCard(title,detail,keys,false);
+        card.Margin=new Thickness(0,0,0,7);
+        Add(main,card);
+    }
+    void Guide(){
+        Heading("Start here");
+        var essentials=new System.Windows.Controls.Primitives.UniformGrid{Columns=3};
+        var cards=new[]{
+            GuideCard("Open DynoPill","Hover over the clock or use the shortcut below. Press Esc to close.",new[]{"Ctrl","Alt","I"},true),
+            GuideCard("Preview a screenshot","In Clipboard, hover over a screenshot under Copied. Press Space to open or close it.",new[]{"Space"},true),
+            GuideCard("Save a file","Drag a file toward the clock and drop it on Clipboard / Shelf.",new string[0],true)
+        };
+        for(int i=0;i<cards.Length;i++){
+            cards[i].Margin=new Thickness(0,0,i==cards.Length-1?0:8,0);
+            Add(essentials,cards[i]);
+        }
+        Add(main,essentials);
+        Heading("Clipboard and Shelf");
+        GuideTip("Copy an item again","Click a text or image entry under Copied. Paste it wherever you need it.");
+        GuideTip("Open or attach a file","Click a Shelf tile to open it. Hold and drag the tile into another app’s file drop area to attach it.");
+        GuideTip("Manage your items","Scroll over Copied or Shelf for more items. Use X to remove one, or use the capture control above Copied to pause clipboard capture.");
+        Heading("Documents and Timer");
+        GuideTip("Convert a file","Drag a file toward the clock and hover over Doc Converter. Release on a format to save beside the original, or hover over Back to return to the drop choices.");
+        GuideTip("Open Document Studio","Use the shortcut to open the document workspace.","Ctrl","Alt","O");
+        GuideTip("Set your own timer","In Timer, click the minutes, type a duration, and press Enter or click Start Custom. You can also use + and −.");
+        Heading("Dashboard shortcuts");
+        GuideTip("Keep the dashboard open","Click the pin in the dashboard header. Click it again to let the dashboard collapse when you move away.");
+        GuideTip("Open Settings","Click the gear, use the tray menu, or use the shortcut.","Ctrl","Alt",",");
+        GuideTip("Click through the clock","This shortcut dims the clock and pauses hover and drop targets. Press it again to restore them. If Ctrl + Space is in use, try Ctrl + Alt + Space.","Ctrl","Space");
+        Heading("Privacy");
+        GuideTip("Pause and clear with Privacy Mode","This pauses clipboard capture and clears in-memory Clipboard and Shelf items. Press the shortcut again to resume.","Ctrl","Alt","P");
+        GuideTip("Enter Privacy Mode when Windows locks","Turn on the matching switch under Features. After unlocking, use the Privacy Mode shortcut to resume.");
+    }
     void Page(int i,bool keep=false){
         page=i;clock=null;main.Children.Clear();
-        for(int j=0;j<5;j++){
+        for(int j=0;j<tabs.Length;j++){
             tabs[j].Background=Paint(i==j?"#242428":"Transparent");
             foreach(TextBlock t in ((Panel)tabs[j].Content).Children)t.Foreground=Paint(i==j?"#FFFFFF":"#B8BAC2");
         }
         var title=Text(names[i],29,white,true);title.Margin=new Thickness(0,0,0,20);Add(main,title);
-        switch(i){case 0:General();break;case 1:Appearance();break;case 2:Features();break;case 3:Behaviour();break;case 4:Home();break;}
+        switch(i){case 0:General();break;case 1:Appearance();break;case 2:Features();break;case 3:Behaviour();break;case 4:Home();break;case 5:Guide();break;}
         if(!keep)scroll.ScrollToTop();
     }
     DynoPillSettings(string[] args){
+        tabs=new Button[names.Length];
         if(File.Exists(path))foreach(var l in File.ReadAllLines(path)){
             int p=l.IndexOf('=');if(p>0)values[l.Substring(0,p)]=l.Substring(p+1);
         }
@@ -313,7 +372,7 @@ exit.Margin=new Thickness(0,8,0,0);Add(footer,exit);Docked(side,footer,Dock.Bott
         var brand=Row();brand.Margin=new Thickness(20,27,12,23);
         var mark=Box(null,blue,0,9);mark.Width=32;mark.Height=16;mark.Margin=new Thickness(0,0,10,0);Add(brand,mark);Add(brand,Text("DynoPill",19,white,true));
         Docked(side,brand,Dock.Top);Add(side,navigation);
-        foreach(int j in Enumerable.Range(0,5)){
+        foreach(int j in Enumerable.Range(0,tabs.Length)){
             var row=Row();var ico=Icon(icons[j]);ico.Margin=new Thickness(0,0,13,0);Add(row,ico);Add(row,Text(names[j],14));
             var b=Btn(row,()=>Page(j));b.HorizontalContentAlignment=HorizontalAlignment.Left;b.Margin=new Thickness(12,2,12,2);b.Height=43;
             AutomationProperties.SetName(b,names[j]);tabs[j]=b;Add(navigation,b);
@@ -321,7 +380,9 @@ exit.Margin=new Thickness(0,8,0,0);Add(footer,exit);Docked(side,footer,Dock.Bott
         main.Margin=new Thickness(33,27,33,40);scroll.Content=main;scroll.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;Add(root,scroll);
         debounce.Interval=TimeSpan.FromMilliseconds(115);debounce.Tick+=(o,e)=>Flush();
         ticker.Interval=TimeSpan.FromSeconds(1);ticker.Tick+=(o,e)=>UpdatePreview();ticker.Start();
-        Closing+=(o,e)=>{Flush();debounce.Stop();ticker.Stop();};KeyDown+=(o,e)=>{if(e.Key==Key.Escape)Close();};Page(0);
+        Closing+=(o,e)=>{Flush();debounce.Stop();ticker.Stop();};
+        KeyDown+=(o,e)=>{if(e.Key==Key.Escape&&!e.IsRepeat){e.Handled=true;Close();}};
+        Page(0);
     }
     static Application liveApp;
     static DynoPillSettings liveWindow;
@@ -341,6 +402,7 @@ exit.Margin=new Thickness(0,8,0,0);Add(footer,exit);Docked(side,footer,Dock.Bott
             liveWindow=new DynoPillSettings(args);
             liveWindow.Closed+=(o,e)=>liveWindow=null;
             liveWindow.Show();
+            liveWindow.Activate();
         }));
         return 0;
     }

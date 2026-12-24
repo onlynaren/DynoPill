@@ -168,36 +168,163 @@ unsafe fn bytes(fmt: u32) -> Option<Vec<u8>> {
     GlobalUnlock(h);
     Some(b)
 }
+// Keep one internal format for the existing thumbnail, paste, and PNG export code.
+fn image_buffer(width: i32, height: i32) -> Option<Vec<u8>> {
+    if !(1..=16384).contains(&width) || !(1..=16384).contains(&height.unsigned_abs()) {
+        return None;
+    }
+    let len = 40 + width as usize * height.unsigned_abs() as usize * 4;
+    if len > LIMIT {
+        return None;
+    }
+    let mut image = vec![0; len];
+    image[0..4].copy_from_slice(&40u32.to_le_bytes());
+    image[4..8].copy_from_slice(&width.to_le_bytes());
+    image[8..12].copy_from_slice(&height.to_le_bytes());
+    image[12] = 1;
+    image[14] = 32;
+    Some(image)
+}
+
+fn normalize_dib(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if valid_image(&bytes) {
+        return Some(bytes);
+    }
+    if bytes.len() < 40 {
+        return None;
+    }
+    let header = number(&bytes, 0) as usize;
+    let compression = number(&bytes, 16);
+    let depth = u16::from_le_bytes(bytes[14..16].try_into().ok()?);
+    if !matches!(header, 40 | 52 | 56 | 108 | 124)
+        || header > bytes.len()
+        || bytes[12..14] != [1, 0]
+        || !matches!((compression, depth), (0, 24 | 32) | (3, 32))
+    {
+        return None;
+    }
+    let width = number(&bytes, 4);
+    let height = number(&bytes, 8);
+    let mut image = image_buffer(width, height)?;
+    let mut offset = header;
+    let masks = if compression == 3 {
+        if bytes.len() < 52 {
+            return None;
+        }
+        offset = offset.max(52);
+        let masks = [
+            number(&bytes, 48) as u32,
+            number(&bytes, 44) as u32,
+            number(&bytes, 40) as u32,
+        ];
+        if masks.contains(&0)
+            || masks[0] & masks[1] != 0
+            || masks[0] & masks[2] != 0
+            || masks[1] & masks[2] != 0
+        {
+            return None;
+        }
+        Some(masks)
+    } else {
+        None
+    };
+    let entries = u32::try_from(number(&bytes, 32)).ok()? as usize;
+    offset = offset.checked_add(entries.checked_mul(4)?)?;
+    let pixel_bytes = usize::from(depth / 8);
+    let stride = (width as usize * pixel_bytes + 3) & !3;
+    let end = offset.checked_add(stride * height.unsigned_abs() as usize)?;
+    let pixels = bytes.get(offset..end)?;
+    // A packed V5 profile follows the pixel array. Skip unusual layouts.
+    if header == 124 && number(&bytes, 116) != 0 && (number(&bytes, 112) as usize) < end {
+        return None;
+    }
+    for (row, dst) in pixels
+        .chunks_exact(stride)
+        .zip(image[40..].chunks_exact_mut(width as usize * 4))
+    {
+        for (src, dst) in row.chunks_exact(pixel_bytes).zip(dst.chunks_exact_mut(4)) {
+            if let Some(masks) = masks {
+                let pixel = u32::from_le_bytes(src.try_into().ok()?);
+                for (channel, mask) in dst.iter_mut().zip(masks) {
+                    let shift = mask.trailing_zeros();
+                    let max = mask >> shift;
+                    let value = (pixel & mask) >> shift;
+                    *channel =
+                        ((u64::from(value) * 255 + u64::from(max) / 2) / u64::from(max)) as u8;
+                }
+            } else {
+                dst[..3].copy_from_slice(&src[..3]);
+            }
+            dst[3] = 255;
+        }
+    }
+    Some(image)
+}
+
+fn normalize_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_limits(png::Limits { bytes: LIMIT });
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_ignore_text_chunk(true);
+    let mut reader = decoder.read_info().ok()?;
+    let width = i32::try_from(reader.info().width).ok()?;
+    let height = i32::try_from(reader.info().height).ok()?;
+    let mut image = image_buffer(width, -height)?;
+    let size = reader.output_buffer_size()?;
+    if size > LIMIT {
+        return None;
+    }
+    let mut pixels = vec![0; size];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    if frame.width != width as u32 || frame.height != height as u32 {
+        return None;
+    }
+    let channels = frame.color_type.samples();
+    for (src, dst) in pixels[..frame.buffer_size()]
+        .chunks_exact(channels)
+        .zip(image[40..].chunks_exact_mut(4))
+    {
+        match src {
+            [r, g, b] | [r, g, b, _] => dst.copy_from_slice(&[*b, *g, *r, 255]),
+            [gray] | [gray, _] => dst.copy_from_slice(&[*gray, *gray, *gray, 255]),
+            _ => return None,
+        }
+    }
+    Some(image)
+}
+
 unsafe fn read() -> Option<Content> {
-    let excl = RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr());
+    let excl =
+        RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr());
     if excl != 0 && IsClipboardFormatAvailable(excl) != 0 {
         return None;
     }
-    if IsClipboardFormatAvailable(13) != 0 {
-        let b = bytes(13)?;
-        let units: Vec<_> = b
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|x| u16::from_le_bytes([x[0], x[1]]))
-            .take_while(|c| *c != 0)
-            .collect();
-        let s = String::from_utf16(&units).ok()?;
-        if !sensitive(&s) {
-            return Some(Content::Text(s));
-        }
-    } else if IsClipboardFormatAvailable(8) != 0 {
-        let b = bytes(8)?;
-        if valid_image(&b) {
-            return Some(Content::Image(b));
-        }
-    } else if IsClipboardFormatAvailable(17) != 0 {
-        let b = bytes(17)?;
-        if valid_image(&b) {
-            return Some(Content::Image(b));
+    for name in ["PNG", "image/png"] {
+        let format = RegisterClipboardFormatW(wide(name).as_ptr());
+        if format != 0
+            && IsClipboardFormatAvailable(format) != 0
+            && let Some(image) = bytes(format).and_then(|b| normalize_png(&b))
+        {
+            return Some(Content::Image(image));
         }
     }
-    None
+    for format in [CF_DIBV5, CF_DIB].map(u32::from) {
+        if IsClipboardFormatAvailable(format) != 0
+            && let Some(image) = bytes(format).and_then(normalize_dib)
+        {
+            return Some(Content::Image(image));
+        }
+    }
+    let b = bytes(u32::from(CF_UNICODETEXT))?;
+    let units: Vec<_> = b
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|x| u16::from_le_bytes([x[0], x[1]]))
+        .take_while(|c| *c != 0)
+        .collect();
+    let text = String::from_utf16(&units).ok()?;
+    (!sensitive(&text)).then_some(Content::Text(text))
 }
 pub unsafe fn capture(h: HWND) -> Option<Content> {
     if GetClipboardOwner() == h || OpenClipboard(h) == 0 {
@@ -214,10 +341,10 @@ pub unsafe fn capture(h: HWND) -> Option<Content> {
 pub unsafe fn copy(h: HWND, v: &Content) -> bool {
     let tmp: Vec<u8>;
     let (fmt, b): (u32, &[u8]) = match v {
-        Content::Image(b) => (8, b),
+        Content::Image(b) => (u32::from(CF_DIB), b),
         Content::Text(s) => {
             tmp = wide(s).into_iter().flat_map(u16::to_le_bytes).collect();
-            (13, &tmp)
+            (u32::from(CF_UNICODETEXT), &tmp)
         }
         Content::Path(_) => return false,
     };
@@ -245,11 +372,22 @@ pub unsafe fn copy(h: HWND, v: &Content) -> bool {
 pub unsafe fn preview(dc: HDC, b: &[u8], r: RECT) {
     let (w, h) = (number(b, 4), number(b, 8).abs());
     let scale = ((r.right - r.left) as f64 / w as f64).min((r.bottom - r.top) as f64 / h as f64);
-    let (a, d) = ((w as f64 * scale) as i32, (h as f64 * scale) as i32);
+    if scale <= 0.0 {
+        return;
+    }
+    let (a, d) = (
+        (w as f64 * scale).round().max(1.0) as i32,
+        (h as f64 * scale).round().max(1.0) as i32,
+    );
+    let x = r.left + (r.right - r.left - a) / 2;
+    let y = r.top + (r.bottom - r.top - d) / 2;
+    let mut origin = POINT::default();
+    let previous_mode = SetStretchBltMode(dc, HALFTONE as i32);
+    let restore_origin = previous_mode != 0 && SetBrushOrgEx(dc, x, y, &mut origin) != 0;
     StretchDIBits(
         dc,
-        (r.left + r.right - a) / 2,
-        r.top,
+        x,
+        y,
         a,
         d,
         0,
@@ -261,6 +399,12 @@ pub unsafe fn preview(dc: HDC, b: &[u8], r: RECT) {
         DIB_RGB_COLORS,
         SRCCOPY,
     );
+    if restore_origin {
+        SetBrushOrgEx(dc, origin.x, origin.y, null_mut());
+    }
+    if previous_mode != 0 {
+        SetStretchBltMode(dc, previous_mode);
+    }
 }
 pub fn save(v: &Content, dest: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
@@ -345,4 +489,31 @@ fn dib_export() {
     reader.next_frame(&mut pixels).unwrap();
     assert_eq!(pixels, [255, 0, 0]);
     std::fs::remove_file(f).unwrap();
+}
+
+#[test]
+fn screenshot_formats_normalize_to_preview_bitmap() {
+    let mut dib = vec![0; 128];
+    dib[0..4].copy_from_slice(&124u32.to_le_bytes());
+    dib[4..8].copy_from_slice(&1u32.to_le_bytes());
+    dib[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+    dib[12] = 1;
+    dib[14] = 32;
+    dib[16] = 3;
+    dib[40..44].copy_from_slice(&0x00ff0000u32.to_le_bytes());
+    dib[44..48].copy_from_slice(&0x0000ff00u32.to_le_bytes());
+    dib[48..52].copy_from_slice(&0x000000ffu32.to_le_bytes());
+    dib[124..].copy_from_slice(&[40, 120, 220, 0]);
+    assert!(normalize_dib(dib[..127].to_vec()).is_none());
+    let image = normalize_dib(dib).unwrap();
+    assert!(valid_image(&image));
+    assert_eq!(&image[40..], &[40, 120, 220, 255]);
+
+    let mut png_data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[220, 120, 40, 255]).unwrap();
+    writer.finish().unwrap();
+    assert_eq!(normalize_png(&png_data).unwrap(), image);
 }

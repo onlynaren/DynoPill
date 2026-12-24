@@ -12,6 +12,11 @@ pub fn number(key:&str,default:i32,min:i32,max:i32)->i32{
     VALUES.with_borrow(|v|v.get(key).and_then(|s|s.parse().ok()).unwrap_or(default).clamp(min,max))
 }
 pub fn yes(key:&str)->bool{number(key,1,0,1)!=0}
+
+#[cfg(test)]
+pub fn set_test_value(key: &str, value: &str) {
+    VALUES.with_borrow_mut(|values| values.insert(key.into(), value.into()));
+}
 pub fn order()->String{VALUES.with_borrow(|v|v.get("order").cloned().unwrap_or_else(||"01234".into()))}
 pub fn gap()->i32{number("gap",8,0,48)}
 pub fn seconds()->bool{number("seconds",0,0,1)!=0}
@@ -75,8 +80,9 @@ pub unsafe fn launch(){
     let h=CLOCK.get();
     if PRIVATE.get(){return}
     let args=format!("{}|{}|position={}|opacity={}|delay={}|expiry={}|hover={}|screen={}|scale={}|accent=#{:06X}",h as usize,desktop::screens().len(),POS.get(),ALPHA.get() as i32*100/255,DELAY.get(),DURATION.get()/60,ENABLE_HOVER.get() as i32,desktop::SCREEN.get(),desktop::SCALE.get(),accent());
+    // Finish hiding the dashboard before Settings takes foreground focus.
+    show(false);
     if let Err(e)=managed(&args){MessageBoxW(h,wide(&e).as_ptr(),w!("Settings could not open"),MB_ICONERROR);}
-    else{show(false);}
 }
 unsafe fn managed(args:&str)->Result<(),String>{
     static RUNTIME:std::sync::OnceLock<usize>=std::sync::OnceLock::new();

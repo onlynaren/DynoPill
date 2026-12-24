@@ -1,6 +1,6 @@
 [package]
 name = "dynopill"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
@@ -8,3 +8,6 @@ windows-sys = { version = "=0.61.2", features = ["Win32_System_Memory","Win32_Sy
 
 png = "=0.18.1"
 windows = {version="=0.62.2",features=["Media_Control","Foundation","Foundation_Collections","Win32_System_WinRT"]}
+
+[dev-dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Com_StructuredStorage"] }

@@ -472,7 +472,7 @@ pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
     match TAB.get() {
         Tab::Home => click_home(h, x, y),
         Tab::Docs => docs::click_embedded(h, x, y),
-        Tab::Clipboard => click_clipboard(h, x, y),
+        Tab::Clipboard => click_clipboard(h, x, y, POINT { x: x_px, y: y_px }),
         Tab::Timer => click_timer(h, x, y),
         Tab::System => {
             if (184..=296).contains(&y) && (316..=606).contains(&x) {
@@ -695,7 +695,7 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
     }
 }
 
-unsafe fn click_clipboard(h: HWND, x: i32, y: i32) {
+unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
     // Left column: COPIED (x = 14..304)
     if (14..=304).contains(&x) {
         if (68..=92).contains(&y) {
@@ -795,16 +795,20 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32) {
                         InvalidateRect(h, null(), 0);
                         return;
                     }
-                    let mut pt = POINT::default();
-                    GetCursorPos(&mut pt);
-                    if DragDetect(h, pt) != 0 {
-                        DRAG.set(true);
-                        let _ = crate::drag(h, p);
-                        DRAG.set(false);
+                    if ClientToScreen(h, &mut press) == 0 {
+                        return;
+                    }
+                    DRAG.set(true);
+                    let dragged = DragDetect(h, press) != 0;
+                    if dragged {
+                        if !crate::drag(h, p) {
+                            toast("File not dropped");
+                        }
                     } else {
                         let s = history::path(p).to_string_lossy().to_string();
                         open(&s);
                     }
+                    DRAG.set(false);
                     InvalidateRect(h, null(), 0);
                 }
             }
@@ -1174,12 +1178,12 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                     if let Some(item) = his.list.get(idx)
                         && let Content::Image(b) = &*item.value
                     {
-                        rrect(14, 60, 606, 228, 16.0, argb(248, 8, 8, 10), Some(argb(40, 255, 255, 255)));
-                        let preview_rect = RECT { left: px(28), top: px(72), right: px(592), bottom: px(200) };
+                        rrect(14, 54, 626, 232, 16.0, argb(255, 8, 8, 10), Some(argb(40, 255, 255, 255)));
+                        let preview_rect = RECT { left: px(22), top: px(62), right: px(618), bottom: px(208) };
                         history::preview(dc, b, preview_rect);
                         SelectObject(dc, f_sub_sm);
                         SetTextColor(dc, bgr(165, 165, 174));
-                        let mut rc = RECT { left: px(28), right: px(592), top: px(202), bottom: px(224) };
+                        let mut rc = RECT { left: px(22), right: px(618), top: px(208), bottom: px(230) };
                         let mut cw = wide("Space or click to close");
                         DrawTextW(dc, cw.as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     }

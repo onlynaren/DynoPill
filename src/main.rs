@@ -850,25 +850,79 @@ unsafe fn receive(drop: HDROP) {
         "Some items skipped • local files only"
     });
 }
-// Shell owns the copy operation. Release the returned IDataObject once after the modal loop.
-unsafe fn drag(h: HWND, p: &[u16]) -> bool {
+unsafe fn shelf_data_object(p: &[u16]) -> Option<*mut c_void> {
     let mut id = null_mut();
     if SHParseDisplayName(p.as_ptr(), null_mut(), &mut id, 0, null_mut()) < 0 {
-        return false;
+        return None;
     }
+    let parent = ILClone(id);
     let mut obj = null_mut();
     let iid = GUID::from_u128(0x0000010e_0000_0000_c000_000000000046);
-    let hr = SHCreateDataObject(null(), 1, &id.cast_const(), null_mut(), &iid, &mut obj);
-    CoTaskMemFree(id.cast());
-    if hr < 0 {
-        return false;
+    if !parent.is_null() {
+        if ILRemoveLastID(parent) != 0 {
+            let child = ILFindLastID(id).cast_const();
+            let _ = SHCreateDataObject(parent, 1, &child, null_mut(), &iid, &mut obj);
+        }
+        ILFree(parent);
     }
-    let mut effect = 0;
-    let result = SHDoDragDrop(h, obj, null_mut(), DROPEFFECT_COPY, &mut effect);
+    CoTaskMemFree(id.cast());
+    (!obj.is_null()).then_some(obj)
+}
+
+unsafe fn release_data_object(obj: *mut c_void) {
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     let table = *(obj as *const *const Release);
     (*table.add(2))(obj);
+}
+
+// The Shell owns the copy operation and supplies the file formats to the target.
+unsafe fn drag(h: HWND, p: &[u16]) -> bool {
+    let Some(obj) = shelf_data_object(p) else {
+        return false;
+    };
+    let mut effect = 0;
+    let result = SHDoDragDrop(h, obj, null_mut(), DROPEFFECT_COPY, &mut effect);
+    release_data_object(obj);
     result >= 0 && effect == DROPEFFECT_COPY
+}
+
+#[test]
+fn shelf_data_object_exposes_a_native_file_drop() {
+    use std::io::Write;
+    let file = std::env::temp_dir().join(format!(
+        "dynopill-shelf-{}-{}.png",
+        std::process::id(),
+        unsafe { GetTickCount64() },
+    ));
+    std::fs::File::create_new(&file).unwrap().write_all(b"test file").unwrap();
+    unsafe {
+        assert!(OleInitialize(null()) >= 0);
+        let path = wide(&file.to_string_lossy());
+        let obj = shelf_data_object(&path).expect("file data object");
+        type GetData = unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32;
+        let table = *(obj as *const *const *const c_void);
+        let get_data: GetData = std::mem::transmute(*table.add(3));
+        let format = FORMATETC {
+            cfFormat: CF_HDROP,
+            ptd: null_mut(),
+            dwAspect: DVASPECT_CONTENT,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL as u32,
+        };
+        let mut medium = STGMEDIUM::default();
+        assert!(get_data(obj, &format, &mut medium) >= 0);
+        assert_eq!(medium.tymed, TYMED_HGLOBAL as u32);
+        let drop = medium.u.hGlobal.cast();
+        assert_eq!(DragQueryFileW(drop, u32::MAX, null_mut(), 0), 1);
+        let mut received = vec![0; path.len()];
+        let len = DragQueryFileW(drop, 0, received.as_mut_ptr(), received.len() as u32);
+        assert_eq!(len as usize + 1, path.len());
+        assert!(String::from_utf16_lossy(&received).eq_ignore_ascii_case(&String::from_utf16_lossy(&path)));
+        ReleaseStgMedium(&mut medium);
+        release_data_object(obj);
+        OleUninitialize();
+    }
+    std::fs::remove_file(file).unwrap();
 }
 unsafe fn app_icon(want: u8) -> HICON {
     const ICO: &[u8] = include_bytes!("../assets/dynopill.ico");
@@ -1001,9 +1055,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
         WM_CLIPBOARDUPDATE => clipboard(),
         WM_WTSSESSION_CHANGE if a == 7 => {
             LOCKED.set(true);
-            status_pill::reset();
-            EndMenu();
-            privacy(true);
+            if settings::yes("privacy_on_lock") {
+                status_pill::reset();
+                EndMenu();
+                privacy(true);
+            }
         }
         WM_WTSSESSION_CHANGE if a == 8 => LOCKED.set(false),
         WM_HOTKEY if a == 2 => {
@@ -1377,6 +1433,12 @@ mod tests {
             assert!(PRIVATE.get());
             SendMessageW(clock, WM_HOTKEY, 2, 0);
             assert!(!PRIVATE.get() && !CAPTURE.get());
+            settings::set_test_value("privacy_on_lock", "0");
+            HISTORY.with_borrow_mut(|v| v.add(Content::Text("Synthetic".into())));
+            SendMessageW(clock, WM_WTSSESSION_CHANGE, 7, 0);
+            assert!(LOCKED.get() && !PRIVATE.get() && current().is_some());
+            SendMessageW(clock, WM_WTSSESSION_CHANGE, 8, 0);
+            settings::set_test_value("privacy_on_lock", "1");
             DestroyWindow(panel);
             DestroyWindow(clock);
             UnregisterClassW(class.lpszClassName, instance);
