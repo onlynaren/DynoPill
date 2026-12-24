@@ -529,6 +529,89 @@ pub struct SysMetrics {
     pub uptime_m: u64,
 }
 
+pub struct MemoryApp {
+    pub name: String,
+    pub bytes: u64,
+    pub executable: Option<PathBuf>,
+}
+
+impl MemoryApp {
+    pub fn display_name(&self) -> &str {
+        match self.name.as_str() {
+            "chatgpt.exe" => "ChatGPT",
+            "chrome.exe" => "Google Chrome",
+            "codex.exe" => "Codex",
+            "explorer.exe" => "File Explorer",
+            "firefox.exe" => "Firefox",
+            "msedge.exe" => "Microsoft Edge",
+            "dynopill.exe" => "DynoPill",
+            _ => self.name.strip_suffix(".exe").unwrap_or(&self.name),
+        }
+    }
+}
+
+pub fn top_memory_apps() -> Vec<MemoryApp> {
+    use std::collections::HashMap;
+    use windows_sys::Win32::System::{
+        Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+    };
+
+    let mut totals: HashMap<String, (u64, Option<PathBuf>)> = HashMap::new();
+    let mut image_path = vec![0u16; 32768];
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut available = Process32FirstW(snapshot, &mut entry);
+        while available != 0 {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+            if !process.is_null() {
+                let mut counters = PROCESS_MEMORY_COUNTERS {
+                    cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                    ..Default::default()
+                };
+                if K32GetProcessMemoryInfo(process, &mut counters, counters.cb) != 0
+                    && counters.WorkingSetSize > 0
+                {
+                    let end = entry.szExeFile.iter().position(|unit| *unit == 0).unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+                    let (bytes, path) = totals.entry(name).or_default();
+                    *bytes += counters.WorkingSetSize as u64;
+                    if path.is_none() {
+                        let mut length = image_path.len() as u32;
+                        if QueryFullProcessImageNameW(process, 0, image_path.as_mut_ptr(), &mut length) != 0 {
+                            *path = Some(PathBuf::from(OsString::from_wide(&image_path[..length as usize])));
+                        }
+                    }
+                }
+                CloseHandle(process);
+            }
+            available = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    let mut ranked: Vec<_> = totals.into_iter()
+        .map(|(name, (bytes, executable))| MemoryApp { name, bytes, executable }).collect();
+    ranked.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    ranked.truncate(5);
+    ranked
+}
+
+#[test]
+fn memory_snapshot_ranks_at_most_five_running_apps() {
+    let apps = top_memory_apps();
+    assert!(!apps.is_empty() && apps.len() <= 5);
+    assert!(apps.windows(2).all(|pair| pair[0].bytes >= pair[1].bytes));
+    assert!(apps.iter().all(|app| !app.name.is_empty() && app.bytes > 0));
+}
+
 pub unsafe fn system_snapshot() -> SysMetrics {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::System::SystemInformation::{
@@ -822,16 +905,22 @@ pub fn save_shelf() {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let lines: Vec<String> = HISTORY.with_borrow(|his| {
-        his.list
-            .iter()
-            .filter_map(|it| match &*it.value {
-                Content::Path(p) => Some(history::path(p).to_string_lossy().to_string()),
-                _ => None,
-            })
-            .collect()
-    });
-    let _ = std::fs::write(path, if settings::persist(){lines.join("\n")}else{String::new()});
+    let text = if settings::persist() {
+        HISTORY.with_borrow(shelf_text)
+    } else {
+        String::new()
+    };
+    let temporary = path.with_extension("tmp");
+    if std::fs::write(&temporary, text).is_ok() && std::fs::rename(&temporary, &path).is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+}
+
+fn shelf_text(history: &History) -> String {
+    history.list.iter().filter_map(|item| match &*item.value {
+        Content::Path(path) => Some(format!("{}{}", if item.pin {"pin\t"} else {""}, history::path(path).display())),
+        _ => None,
+    }).collect::<Vec<_>>().join("\n")
 }
 
 pub unsafe fn load_shelf() {
@@ -840,21 +929,36 @@ pub unsafe fn load_shelf() {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
-    let entries: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .rev()
-        .map(ToOwned::to_owned)
-        .collect();
-    for line in entries {
-        let w = wide(&line);
+    for (line, pinned) in shelf_entries(&text).rev() {
+        let w = wide(line);
         if valid(&w) {
             HISTORY.with_borrow_mut(|his| {
-                let _ = his.add(Content::Path(w));
+                if his.add(Content::Path(w)) {
+                    his.list[0].pin = pinned;
+                }
             });
         }
     }
+}
+
+fn shelf_entries(text: &str) -> impl DoubleEndedIterator<Item = (&str, bool)> {
+    text.lines().filter_map(|line| {
+        let (path, pinned) = line.strip_prefix("pin\t").map_or((line, false), |path| (path, true));
+        (!path.trim().is_empty()).then_some((path, pinned))
+    })
+}
+
+#[test]
+fn shelf_entries_load_legacy_paths_and_pins() {
+    let mut history = History::default();
+    history.add(Content::Path(wide(r"C:\Example\pinned.pdf")));
+    history.list[0].pin = true;
+    history.add(Content::Path(wide(r"C:\Example\new.pdf")));
+    history.add(Content::Text("Clipboard item stays in memory".into()));
+    history.list[0].pin = true;
+    let text = shelf_text(&history);
+    assert_eq!(shelf_entries(&text).collect::<Vec<_>>(),
+        [(r"C:\Example\new.pdf", false), (r"C:\Example\pinned.pdf", true)]);
 }
 
 // ---------------- Cached Windows Shell File Icons ----------------
@@ -899,6 +1003,23 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
+fn shell_icon_key(path: &std::path::Path) -> String {
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    match extension {
+        Some(extension) if !["exe", "dll", "ico", "lnk", "cpl"].iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind)) => format!(".{}", extension.to_ascii_lowercase()),
+        _ => path.to_string_lossy().to_ascii_lowercase(),
+    }
+}
+
+#[test]
+fn executables_do_not_share_cached_icons() {
+    use std::path::Path;
+    assert_ne!(shell_icon_key(Path::new(r"C:\Apps\Chrome.exe")),
+        shell_icon_key(Path::new(r"C:\Apps\ChatGPT.exe")));
+    assert_eq!(shell_icon_key(Path::new(r"C:\Files\Note.PDF")), ".pdf");
+}
+
 pub unsafe fn draw_shell_icon(dc: HDC, path: &std::path::Path, x: i32, y: i32, size: i32) -> bool {
     const SHGFI_ICON: u32 = 0x100;
     const SHGFI_LARGEICON: u32 = 0x0;
@@ -906,11 +1027,7 @@ pub unsafe fn draw_shell_icon(dc: HDC, path: &std::path::Path, x: i32, y: i32, s
     const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const DI_NORMAL: u32 = 0x3;
 
-    let key = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{}", e.to_ascii_lowercase()))
-        .unwrap_or_else(|| path.to_string_lossy().to_ascii_lowercase());
+    let key = shell_icon_key(path);
 
     let cached = SHELL_ICONS.with_borrow(|m| m.get(&key).copied());
     let raw = if let Some(h) = cached {
@@ -930,7 +1047,7 @@ pub unsafe fn draw_shell_icon(dc: HDC, path: &std::path::Path, x: i32, y: i32, s
         } else {
             false
         };
-        if !ok {
+        if !ok && key.starts_with('.') {
             let ext_w = wide(&key);
             SHGetFileInfoW(
                 ext_w.as_ptr(),

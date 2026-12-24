@@ -29,6 +29,7 @@ pub static HISTORY:RefCell<History>=RefCell::default();
 pub static PRIVATE:Cell<bool>=const{Cell::new(false)};
 pub static LOCKED:Cell<bool>=const{Cell::new(false)};
 pub static CAPTURE:Cell<bool>=const{Cell::new(false)};
+static CAPTURE_PAUSED_UNTIL:Cell<Option<Instant>>=const{Cell::new(None)};
 pub static SESSION:Cell<bool>=const{Cell::new(false)};
 pub static ENABLE_HOVER:Cell<bool>=const{Cell::new(true)};
 pub static EXCLUDE:RefCell<Vec<String>>=const{RefCell::new(Vec::new())};
@@ -167,6 +168,7 @@ pub unsafe fn privacy(on: bool) {
     HISTORY.set(History::default());
     DONE.set(0);
     if on {
+        CAPTURE_PAUSED_UNTIL.set(None);
         RemoveClipboardFormatListener(CLOCK.get());
         CAPTURE.set(false);
         KillTimer(CLOCK.get(), 2);
@@ -307,13 +309,29 @@ pub fn summary() -> String {
     String::new()
 }
 pub unsafe fn pulse() {
+    let mut finished = Vec::new();
     TIMERS.with_borrow_mut(|v| {
-        let n = v.len();
-        v.retain(|t| !t.left().is_zero());
-        if n > v.len() && !PRIVATE.get() {
-            DONE.set(DONE.get() + n - v.len());
-        }
+        v.retain(|t| {
+            if t.left().is_zero() {
+                finished.push(t.label.clone());
+                false
+            } else {
+                true
+            }
+        });
     });
+    if !finished.is_empty() && !PRIVATE.get() {
+        DONE.set(DONE.get() + finished.len());
+        let message = if finished.len() == 1 {
+            format!("{} finished", finished[0])
+        } else {
+            format!("{} timers finished", finished.len())
+        };
+        if settings::yes("alerts") {
+            dashboard::toast(&message);
+            crate::notch_notify(&message, 2800);
+        }
+    }
     if TIMERS.with_borrow(|v| v.is_empty())
         && WATCH.get().1.is_none()
         && (!SYSTEM.get() || IsWindowVisible(PANEL.get()) == 0)
@@ -379,6 +397,7 @@ pub unsafe fn expire() {
     });
     if changed {
         EndMenu();
+        dashboard::dismiss_expired_preview();
         refresh()
     }
 }
@@ -387,6 +406,9 @@ pub unsafe fn toggle_capture() -> &'static str {
         return "Privacy mode is on";
     }
     let h = CLOCK.get();
+    if CAPTURE_PAUSED_UNTIL.get().is_some() {
+        return resume_timed_capture();
+    }
     if CAPTURE.get() {
         RemoveClipboardFormatListener(h);
         CAPTURE.set(false);
@@ -411,6 +433,48 @@ pub unsafe fn toggle_capture() -> &'static str {
         }
     } else {
         "Capture unavailable (lock API)"
+    }
+}
+
+pub fn capture_pause_seconds() -> Option<u64> {
+    CAPTURE_PAUSED_UNTIL.get().map(|deadline| deadline.saturating_duration_since(Instant::now()).as_millis().div_ceil(1000) as u64)
+}
+
+pub unsafe fn pause_capture(minutes: u64) -> bool {
+    if PRIVATE.get() || !CAPTURE.get() {
+        return false;
+    }
+    let clock = CLOCK.get();
+    if SetTimer(clock, 4, 1000, None) == 0 {
+        return false;
+    }
+    CAPTURE.set(false);
+    RemoveClipboardFormatListener(clock);
+    CAPTURE_PAUSED_UNTIL.set(Some(Instant::now() + Duration::from_secs(minutes * 60)));
+    refresh();
+    true
+}
+
+unsafe fn resume_timed_capture() -> &'static str {
+    CAPTURE_PAUSED_UNTIL.set(None);
+    let clock = CLOCK.get();
+    let resumed = !PRIVATE.get() && SESSION.get() && AddClipboardFormatListener(clock) != 0;
+    // Skip clipboard contents copied during the pause, even if they are still current.
+    SEQUENCE.set(GetClipboardSequenceNumber());
+    CAPTURE.set(resumed);
+    refresh();
+    if resumed {"Capture resumed"} else {"Capture unavailable"}
+}
+
+pub unsafe fn update_capture_pause() {
+    if let Some(seconds) = capture_pause_seconds() {
+        if seconds == 0 {
+            let message = resume_timed_capture();
+            dashboard::toast(message);
+        }
+        if dashboard::active() && dashboard::is_clipboard_tab() {
+            InvalidateRect(PANEL.get(), null(), 0);
+        }
     }
 }
 
@@ -495,7 +559,7 @@ pub fn custom_timer(query: &str) -> bool {
             label: if name.trim().is_empty() {
                 format!("{n} min")
             } else {
-                name.replace('&', "&&")
+                name.trim().to_owned()
             },
             total: Duration::from_secs(n * 60),
             remaining: Duration::from_secs(n * 60),

@@ -2,7 +2,7 @@ use super::*;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 pub const PANEL_W: i32 = 620;
-pub fn panel_height()->i32 {match TAB.get(){Tab::Home=>200,Tab::Clipboard=>240,Tab::Timer=>288,Tab::Docs=>296,_=>316}}
+pub fn panel_height()->i32 {match TAB.get(){Tab::Home=>200,Tab::Clipboard if IMAGE_PREVIEW.with_borrow(Option::is_some)=>388,Tab::Clipboard=>288,Tab::Timer=>350,Tab::Docs=>296,_=>316}}
 pub fn panel_dpi(base:i32,width:i32)->i32{
     let menu_width = settings::number("menu_width", 100, 85, 125);
     (base * 570 * menu_width / (PANEL_W * 100)).min((width - 16) * 96 / PANEL_W).max(1)
@@ -43,13 +43,264 @@ thread_local! {
     static SHELF_SCROLL: Cell<usize> = const { Cell::new(0) };
     static CUSTOM_MINS: Cell<u64> = const { Cell::new(10) };
     static CUSTOM_ENTRY: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TIMER_LABEL: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static EDIT_TIMER_LABEL: Cell<bool> = const { Cell::new(false) };
     static VOL_PCT: Cell<i32> = const { Cell::new(75) };
     static VOL_MUTED: Cell<bool> = const { Cell::new(false) };
     static SLIDER_DRAG: Cell<DragSlider> = const { Cell::new(DragSlider::None) };
     static LAST_SLIDER_PAINT: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
     static TOAST: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
     static MORPH_SNAP: Cell<Option<(HDC, HBITMAP, HGDIOBJ, i32, i32)>> = const { Cell::new(None) };
-    static IMAGE_PREVIEW: Cell<Option<usize>> = const { Cell::new(None) };
+    static IMAGE_PREVIEW: RefCell<Option<std::rc::Rc<Content>>> = const { RefCell::new(None) };
+    static CLIP_QUERY: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+    static CLIP_SEARCH: Cell<bool> = const { Cell::new(false) };
+    static PAUSE_MENU: Cell<bool> = const { Cell::new(false) };
+    static PAUSE_CHOICE: Cell<Option<usize>> = const { Cell::new(None) };
+    static ITEM_MENU: RefCell<Option<ItemMenu>> = const { RefCell::new(None) };
+    static MEMORY_OPEN: Cell<bool> = const { Cell::new(false) };
+    static MEMORY_ROWS: RefCell<Option<Vec<sysctrl::MemoryApp>>> = const { RefCell::new(None) };
+    static MEMORY_SCAN: RefCell<Option<std::sync::mpsc::Receiver<Vec<sysctrl::MemoryApp>>>> = const { RefCell::new(None) };
+}
+
+fn request_memory_scan() {
+    if MEMORY_SCAN.with_borrow(Option::is_none) {
+        let (send, receive) = std::sync::mpsc::channel();
+        MEMORY_SCAN.set(Some(receive));
+        std::thread::spawn(move || { let _ = send.send(sysctrl::top_memory_apps()); });
+    }
+}
+
+pub unsafe fn memory_tick(tick: u32) {
+    if !active() || !MEMORY_OPEN.get() {
+        return;
+    }
+    match MEMORY_SCAN.with_borrow(|scan| scan.as_ref().map(|scan| scan.try_recv())) {
+        Some(Ok(rows)) => {
+            MEMORY_SCAN.set(None);
+            MEMORY_ROWS.set(Some(rows));
+            InvalidateRect(PANEL.get(), null(), 0);
+        }
+        Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => MEMORY_SCAN.set(None),
+        _ => {}
+    }
+    if tick % 40 == 0 {
+        request_memory_scan();
+    }
+}
+
+pub unsafe fn close_memory_view() -> bool {
+    if !MEMORY_OPEN.replace(false) {
+        return false;
+    }
+    MEMORY_ROWS.set(None);
+    MEMORY_SCAN.set(None);
+    InvalidateRect(PANEL.get(), null(), 0);
+    true
+}
+
+struct ItemMenu {
+    item: history::Item,
+    shelf: bool,
+    left: i32,
+    top: i32,
+    selected: Option<usize>,
+}
+
+impl ItemMenu {
+    const WIDTH: i32 = 164;
+    const ROW: i32 = 28;
+    const INSET: i32 = 5;
+
+    fn option_count(&self) -> usize {
+        if self.shelf { 3 } else { 2 }
+    }
+
+    fn options(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            ("\u{E8C8}", if self.shelf {"Copy file"} else {"Copy"}),
+            if self.item.pin { ("\u{E77A}", "Unpin") } else { ("\u{E718}", "Pin to top") },
+            ("\u{E838}", "Open in Explorer"),
+        ].into_iter().take(self.option_count())
+    }
+
+    fn height(&self) -> i32 {
+        Self::INSET * 2 + Self::ROW * self.option_count() as i32
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let top = self.top + Self::INSET;
+        if (self.left+Self::INSET..self.left+Self::WIDTH-Self::INSET).contains(&x)
+            && (top..top+Self::ROW*self.option_count() as i32).contains(&y)
+        {
+            Some(((y-top)/Self::ROW) as usize)
+        } else {
+            None
+        }
+    }
+}
+
+const PAUSE_MINUTES: [u64; 4] = [5, 15, 30, 60];
+const PAUSE_OPTIONS: [(i32, i32); 4] = [(120, 125), (201, 125), (120, 156), (201, 156)];
+
+fn pause_choice_at(x: i32, y: i32) -> Option<usize> {
+    PAUSE_OPTIONS.iter().position(|&(left, top)| {
+        (left..left+75).contains(&x) && (top..top+27).contains(&y)
+    })
+}
+
+unsafe fn finish_pause_menu(h: HWND, choice: Option<usize>) {
+    PAUSE_MENU.set(false);
+    PAUSE_CHOICE.set(None);
+    if let Some(choice) = choice
+        && pause_capture(PAUSE_MINUTES[choice])
+    {
+        toast("Clipboard capture paused");
+    }
+    InvalidateRect(h, null(), 0);
+}
+
+#[test]
+fn pause_menu_hits_only_the_duration_buttons() {
+    for (index, (x, y)) in PAUSE_OPTIONS.into_iter().enumerate() {
+        assert_eq!(pause_choice_at(x+1,y+1), Some(index));
+    }
+    assert_eq!(pause_choice_at(197,140), None);
+    assert_eq!(pause_choice_at(150,100), None);
+}
+
+fn clipboard_items(his: &History, shelf: bool) -> impl Iterator<Item = (usize, &history::Item)> {
+    let query = CLIP_QUERY.with_borrow(|q| String::from_utf16_lossy(q).trim().to_lowercase());
+    let items = his.list.iter().enumerate();
+    items.clone().filter(|(_, item)| item.pin)
+        .chain(items.filter(|(_, item)| !item.pin)).filter(move |(_, item)| {
+        file(&item.value) == shelf && (query.is_empty() || match &*item.value {
+            Content::Text(text) => text.to_lowercase().contains(&query),
+            value => value.title().to_lowercase().contains(&query),
+        })
+    })
+}
+
+#[test]
+fn clipboard_search_matches_full_text_and_shelf_names() {
+    let mut history = History::default();
+    history.add(Content::Text(format!("{}invoice", "x".repeat(130))));
+    history.add(Content::Path(wide(r"C:\Temp\Invoice.pdf")));
+    history.add(Content::Text("other".into()));
+    CLIP_QUERY.set("INVOICE".encode_utf16().collect());
+    assert_eq!(clipboard_items(&history, false).count(), 1);
+    assert_eq!(clipboard_items(&history, true).count(), 1);
+    CLIP_QUERY.with_borrow_mut(Vec::clear);
+}
+
+#[test]
+fn pins_stay_first_in_both_columns() {
+    let mut history = History::default();
+    history.add(Content::Path(wide(r"C:\Temp\pinned.pdf")));
+    history.list[0].pin = true;
+    history.add(Content::Path(wide(r"C:\Temp\new.pdf")));
+    history.add(Content::Text("Pinned text".into()));
+    history.list[0].pin = true;
+    history.add(Content::Text("New text".into()));
+    assert_eq!(clipboard_items(&history, true).next().unwrap().1.value.title(), "pinned.pdf");
+    assert_eq!(clipboard_items(&history, false).next().unwrap().1.value.title(), "Pinned text");
+}
+
+#[test]
+fn named_timer_uses_the_entered_label() {
+    TIMER_LABEL.set("Laundry & drying".encode_utf16().collect());
+    assert!(start_named_timer("/5 Break"));
+    assert_eq!(timer_status().unwrap().0, "Laundry & drying");
+    assert!(TIMER_LABEL.with_borrow(Vec::is_empty));
+    unsafe { timer_cancel_first() };
+}
+
+fn reset_clip_scroll() {
+    CLIP_SCROLL.set(0);
+    SHELF_SCROLL.set(0);
+    HOT_COL_ROW.set((usize::MAX, usize::MAX));
+}
+
+unsafe fn clipboard_undo(h: HWND) {
+    let restored = HISTORY.with_borrow_mut(|history| history.undo(DURATION.get()));
+    if restored > 0 {
+        sysctrl::save_shelf();
+        toast("Restored");
+    } else {
+        toast("Nothing to restore");
+    }
+    InvalidateRect(h, null(), 0);
+}
+
+pub unsafe fn clipboard_key(h: HWND, key: usize) -> bool {
+    if !active() || !is_clipboard_tab() {
+        return false;
+    }
+    if ITEM_MENU.with_borrow(Option::is_some) {
+        match key {
+            27 => finish_item_menu(h, None),
+            13 | 32 => {
+                let selected = ITEM_MENU.with_borrow(|menu| menu.as_ref().and_then(|menu| menu.selected));
+                finish_item_menu(h, selected);
+            }
+            38 | 40 => {
+                ITEM_MENU.with_borrow_mut(|menu| {
+                    if let Some(menu) = menu {
+                        let count = menu.option_count();
+                        let step = if key == 38 { count-1 } else { 1 };
+                        menu.selected = Some(menu.selected.map_or(0, |i| (i+step)%count));
+                    }
+                });
+                InvalidateRect(h, null(), 0);
+            }
+            _ => {}
+        }
+        return true;
+    }
+    if PAUSE_MENU.get() {
+        let selected = PAUSE_CHOICE.get();
+        match key {
+            27 => finish_pause_menu(h, None),
+            13 | 32 => finish_pause_menu(h, selected),
+            9 | 37..=40 => {
+                let delta = match key { 37 => 3, 38 | 40 => 2, _ => 1 };
+                PAUSE_CHOICE.set(Some(selected.map_or(0, |choice| (choice+delta)%4)));
+                InvalidateRect(h, null(), 0);
+            }
+            _ => {}
+        }
+        return true;
+    }
+    let control = GetKeyState(VK_CONTROL as i32) < 0;
+    match key {
+        70 if control => CLIP_SEARCH.set(true),
+        90 if control => clipboard_undo(h),
+        27 | 13 if CLIP_SEARCH.get() => CLIP_SEARCH.set(false),
+        _ => return CLIP_SEARCH.get() || matches!(key, 13 | 46),
+    }
+    InvalidateRect(h, null(), 0);
+    true
+}
+
+pub unsafe fn clipboard_char(h: HWND, unit: u16) -> bool {
+    if !active() || !is_clipboard_tab() {
+        return false;
+    }
+    if CLIP_SEARCH.get() {
+        CLIP_QUERY.with_borrow_mut(|query| {
+            if unit == 8 {
+                if query.pop().is_some_and(|c| (0xdc00..=0xdfff).contains(&c))
+                    && query.last().is_some_and(|c| (0xd800..=0xdbff).contains(c))
+                {
+                    query.pop();
+                }
+            } else if unit >= 32 && query.len() < 120 {
+                query.push(unit);
+            }
+        });
+        reset_clip_scroll();
+        InvalidateRect(h, null(), 0);
+    }
+    true
 }
 
 pub unsafe fn prepare_morph_snapshot(h: HWND) {
@@ -83,7 +334,7 @@ pub fn pinned() -> bool {
 }
 
 pub fn editing_custom_timer() -> bool {
-    active() && TAB.get() == Tab::Timer && CUSTOM_ENTRY.with_borrow(Option::is_some)
+    active() && TAB.get() == Tab::Timer && (EDIT_TIMER_LABEL.get() || CUSTOM_ENTRY.with_borrow(Option::is_some))
 }
 
 pub fn is_system_tab() -> bool {
@@ -94,10 +345,18 @@ pub fn is_clipboard_tab() -> bool {
     TAB.get() == Tab::Clipboard
 }
 
+pub fn showing_home() -> bool {
+    active() && TAB.get() == Tab::Home
+}
+
 pub unsafe fn toggle_image_preview() {
-    if IMAGE_PREVIEW.get().is_some() {
+    if CLIP_SEARCH.get() || PAUSE_MENU.get() || ITEM_MENU.with_borrow(Option::is_some) {
+        return;
+    }
+    if IMAGE_PREVIEW.with_borrow(Option::is_some) {
         IMAGE_PREVIEW.set(None);
-        InvalidateRect(PANEL.get(), null(), 0);
+        layout(PANEL.get(), false);
+        refresh();
         return;
     }
     if TAB.get() != Tab::Clipboard {
@@ -108,21 +367,23 @@ pub unsafe fn toggle_image_preview() {
         return;
     }
     let target = CLIP_SCROLL.get() + row;
-    let found = HISTORY.with_borrow(|his| {
-        let mut seen = 0usize;
-        for (idx, it) in his.list.iter().enumerate() {
-            if !file(&it.value) {
-                if seen == target {
-                    return matches!(&*it.value, Content::Image(_)).then_some(idx);
-                }
-                seen += 1;
-            }
-        }
-        None
-    });
-    if let Some(idx) = found {
-        IMAGE_PREVIEW.set(Some(idx));
-        InvalidateRect(PANEL.get(), null(), 0);
+    let found = HISTORY.with_borrow(|his| clipboard_items(his, false).nth(target)
+        .filter(|(_, item)| matches!(&*item.value, Content::Image(_)))
+        .map(|(_, item)| item.value.clone()));
+    if let Some(image) = found {
+        IMAGE_PREVIEW.set(Some(image));
+        layout(PANEL.get(), false);
+        refresh();
+    }
+}
+
+pub unsafe fn dismiss_expired_preview() {
+    let expired = IMAGE_PREVIEW.with_borrow(|preview| preview.as_ref().is_some_and(|image| {
+        HISTORY.with_borrow(|history| !history.list.iter().any(|item| std::rc::Rc::ptr_eq(&item.value, image)))
+    }));
+    if expired {
+        IMAGE_PREVIEW.set(None);
+        layout(PANEL.get(), false);
     }
 }
 
@@ -212,19 +473,19 @@ pub unsafe fn open_tab(tab: Tab) {
         return;
     }
     CUSTOM_ENTRY.set(None);
+    EDIT_TIMER_LABEL.set(false);
     TAB.set(tab);
+    close_memory_view();
+    ITEM_MENU.set(None);
+    PAUSE_MENU.set(false);
+    CLIP_SEARCH.set(false);
     OPEN.set(true);
     PEEK.set(false);
     IMAGE_PREVIEW.set(None);
     docs::OPEN.set(tab == Tab::Docs);
     incoming::reset();
     let panel = PANEL.get();
-    if tab == Tab::Home {
-        sync_volume();
-        desktop::media(60);
-        sysctrl::refresh_brightness(panel);
-        sysctrl::refresh_bt(panel, false);
-    }
+    if tab == Tab::Home { sync_volume(); }
     if switching && settings::yes("motion") {
         let start = std::time::Instant::now();
         TAB_SLIDE.set(Some(TabSlide {
@@ -241,6 +502,11 @@ pub unsafe fn open_tab(tab: Tab) {
         KillTimer(CLOCK.get(), 9);
     }
     crate::morph_open();
+    if tab == Tab::Home {
+        desktop::media(60);
+        sysctrl::refresh_brightness(panel);
+        sysctrl::refresh_bt(panel, false);
+    }
 }
 
 pub unsafe fn open_home() {
@@ -248,8 +514,13 @@ pub unsafe fn open_home() {
 }
 
 pub unsafe fn close() {
+    close_memory_view();
     TAB_SLIDE.set(None);
+    PAUSE_MENU.set(false);
+    ITEM_MENU.set(None);
     CUSTOM_ENTRY.set(None);
+    EDIT_TIMER_LABEL.set(false);
+    TIMER_LABEL.with_borrow_mut(Vec::clear);
     KillTimer(CLOCK.get(), 9);
     OPEN.set(false);
     docs::OPEN.set(false);
@@ -257,6 +528,9 @@ pub unsafe fn close() {
     HOT_COL_ROW.set((usize::MAX, usize::MAX));
     SLIDER_DRAG.set(DragSlider::None);
     IMAGE_PREVIEW.set(None);
+    CLIP_QUERY.with_borrow_mut(Vec::clear);
+    CLIP_SEARCH.set(false);
+    reset_clip_scroll();
 }
 
 pub unsafe fn mouse_up() {
@@ -303,6 +577,24 @@ pub unsafe fn hover(x_px: i32, y_px: i32) {
     let dpi = desktop::dpi(h);
     let x = x_px * 96 / dpi;
     let y = y_px * 96 / dpi;
+    if ITEM_MENU.with_borrow_mut(|menu| {
+        let Some(menu) = menu else { return false };
+        let selected = menu.hit(x,y);
+        if selected != menu.selected {
+            menu.selected = selected;
+            InvalidateRect(h, null(), 0);
+        }
+        true
+    }) {
+        return;
+    }
+    if PAUSE_MENU.get() {
+        let choice = pause_choice_at(x, y);
+        if PAUSE_CHOICE.replace(choice) != choice {
+            InvalidateRect(h, null(), 0);
+        }
+        return;
+    }
 
     // Live slider scrubbing while holding left mouse button
     if SLIDER_DRAG.get() != DragSlider::None {
@@ -376,6 +668,9 @@ pub unsafe fn hover(x_px: i32, y_px: i32) {
 }
 
 pub unsafe fn wheel(delta: i16) {
+    if PAUSE_MENU.get() || ITEM_MENU.with_borrow(Option::is_some) {
+        return;
+    }
     let h = PANEL.get();
     let mut pt = POINT::default();
     GetCursorPos(&mut pt);
@@ -389,8 +684,8 @@ pub unsafe fn wheel(delta: i16) {
     match TAB.get() {
         Tab::Clipboard => {
             let (clips_len, files_len) = HISTORY.with_borrow(|his| {
-                let c = his.list.iter().filter(|it| !file(&it.value)).count();
-                let f = his.list.iter().filter(|it| file(&it.value)).count();
+                let c = clipboard_items(his, false).count();
+                let f = clipboard_items(his, true).count();
                 (c, f)
             });
             if (14..=304).contains(&x) {
@@ -438,14 +733,23 @@ pub unsafe fn receive(drop: HDROP) {
 }
 
 pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
-    if IMAGE_PREVIEW.get().is_some() {
+    if IMAGE_PREVIEW.with_borrow(Option::is_some) {
         IMAGE_PREVIEW.set(None);
+        layout(h, false);
         InvalidateRect(h, null(), 0);
         return;
     }
     let dpi = desktop::dpi(h);
     let x = x_px * 96 / dpi;
     let y = y_px * 96 / dpi;
+    if let Some(choice) = ITEM_MENU.with_borrow(|menu| menu.as_ref().map(|menu| menu.hit(x,y))) {
+        finish_item_menu(h, choice);
+        return;
+    }
+    if PAUSE_MENU.get() {
+        finish_pause_menu(h, pause_choice_at(x,y));
+        return;
+    }
 
     let ti = tab_at(x, y);
     if ti != usize::MAX {
@@ -475,7 +779,17 @@ pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
         Tab::Clipboard => click_clipboard(h, x, y, POINT { x: x_px, y: y_px }),
         Tab::Timer => click_timer(h, x, y),
         Tab::System => {
-            if (184..=296).contains(&y) && (316..=606).contains(&x) {
+            if MEMORY_OPEN.get() {
+                if (26..=62).contains(&x) && (68..=98).contains(&y) {
+                    close_memory_view();
+                }
+            } else if (14..=304).contains(&x) && (60..=174).contains(&y) {
+                MEMORY_OPEN.set(true);
+                request_memory_scan();
+                SetForegroundWindow(h);
+                SetFocus(h);
+                InvalidateRect(h, null(), 0);
+            } else if (184..=296).contains(&y) && (316..=606).contains(&x) {
                 open("ms-settings:system");
             }
         }
@@ -489,6 +803,8 @@ const TIMER_CUSTOM_BOTTOM: i32 = 258;
 const TIMER_STEPPER: (i32, i32) = (106, 228);
 const TIMER_CUSTOM: (i32, i32) = (248, 370);
 const MAX_CUSTOM_MINUTES: u64 = 1440;
+const TIMER_LABEL_TOP: i32 = 286;
+const TIMER_LABEL_BOTTOM: i32 = 314;
 
 fn parse_custom_minutes(text: &str) -> Option<u64> {
     text.parse().ok().filter(|minutes| (1..=MAX_CUSTOM_MINUTES).contains(minutes))
@@ -560,7 +876,7 @@ unsafe fn start_custom_timer(h: HWND) {
     };
     remember_custom_minutes(minutes);
     CUSTOM_ENTRY.set(None);
-    if custom_timer(&format!("/{minutes} Custom")) {
+    if start_named_timer(&format!("/{minutes} Custom")) {
         SetTimer(CLOCK.get(), 3, 1000, None);
         toast(&format!("{minutes} minute timer started"));
     } else {
@@ -569,7 +885,30 @@ unsafe fn start_custom_timer(h: HWND) {
     InvalidateRect(h, null(), 0);
 }
 
+fn start_named_timer(command: &str) -> bool {
+    let label = TIMER_LABEL.with_borrow(|label| String::from_utf16_lossy(label));
+    let label = label.trim();
+    let minutes = command.split_whitespace().next().unwrap_or(command);
+    let started = if label.is_empty() {
+        custom_timer(command)
+    } else {
+        custom_timer(&format!("{minutes} {label}"))
+    };
+    if started {
+        TIMER_LABEL.with_borrow_mut(Vec::clear);
+        EDIT_TIMER_LABEL.set(false);
+    }
+    started
+}
+
 pub unsafe fn custom_timer_key(h: HWND, key: usize) {
+    if EDIT_TIMER_LABEL.get() {
+        if matches!(key, 13 | 27) {
+            EDIT_TIMER_LABEL.set(false);
+            InvalidateRect(h, null(), 0);
+        }
+        return;
+    }
     match key {
         13 => start_custom_timer(h),
         27 => {
@@ -581,6 +920,21 @@ pub unsafe fn custom_timer_key(h: HWND, key: usize) {
 }
 
 pub unsafe fn custom_timer_char(h: HWND, key: usize) {
+    if EDIT_TIMER_LABEL.get() {
+        TIMER_LABEL.with_borrow_mut(|label| {
+            if key == 8 {
+                if label.pop().is_some_and(|c| (0xdc00..=0xdfff).contains(&c))
+                    && label.last().is_some_and(|c| (0xd800..=0xdbff).contains(c))
+                {
+                    label.pop();
+                }
+            } else if (32..=u16::MAX as usize).contains(&key) && label.len() < 40 {
+                label.push(key as u16);
+            }
+        });
+        InvalidateRect(h, null(), 0);
+        return;
+    }
     CUSTOM_ENTRY.with_borrow_mut(|entry| {
         let Some(text) = entry else { return };
         match key {
@@ -602,6 +956,14 @@ fn stopwatch_buttons(timer_active: bool, has_elapsed: bool) -> ((i32, i32), Opti
 }
 
 unsafe fn click_timer(h: HWND, x: i32, y: i32) {
+    EDIT_TIMER_LABEL.set(false);
+    if (106..=512).contains(&x) && (TIMER_LABEL_TOP..=TIMER_LABEL_BOTTOM).contains(&y) {
+        EDIT_TIMER_LABEL.set(true);
+        SetForegroundWindow(h);
+        SetFocus(h);
+        InvalidateRect(h, null(), 0);
+        return;
+    }
     let timer_active = timer_status().is_some();
     let (watch_top, watch_bottom) = if timer_active {
         (TIMER_FOOTER_TOP, TIMER_FOOTER_BOTTOM)
@@ -647,7 +1009,7 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
                 None
             };
             if let Some(cmd) = q
-                && custom_timer(cmd)
+                && start_named_timer(cmd)
             {
                 SetTimer(CLOCK.get(), 3, 1000, None);
                 toast("Timer started");
@@ -667,7 +1029,7 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
             None
         };
         if let Some(cmd) = q
-            && custom_timer(cmd)
+            && start_named_timer(cmd)
         {
             CUSTOM_ENTRY.set(None);
             SetTimer(CLOCK.get(), 3, 1000, None);
@@ -695,10 +1057,104 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
     }
 }
 
+pub unsafe fn clipboard_menu(h: HWND, x_px: i32, y_px: i32) -> bool {
+    if ITEM_MENU.with_borrow(Option::is_some) {
+        finish_item_menu(h, None);
+        return true;
+    }
+    if PAUSE_MENU.get() {
+        finish_pause_menu(h, None);
+        return true;
+    }
+    if !active() || !is_clipboard_tab() || IMAGE_PREVIEW.with_borrow(Option::is_some) {
+        return false;
+    }
+    let dpi = desktop::dpi(h);
+    let (x, y) = (x_px * 96 / dpi, y_px * 96 / dpi);
+    let (shelf, row) = if (328..598).contains(&x) && (96..220).contains(&y)
+        && (x - 328) % 90 < 82 && (y - 96) % 62 < 55
+    {
+        (true, SHELF_SCROLL.get() + ((x - 328) / 90 + ((y - 96) / 62) * 3) as usize)
+    } else if (26..294).contains(&x) && (96..218).contains(&y) && (y - 96) % 32 < 26 {
+        (false, CLIP_SCROLL.get() + ((y - 96) / 32) as usize)
+    } else {
+        return false;
+    };
+    let item = HISTORY.with_borrow(|history| clipboard_items(history, shelf)
+        .nth(row).map(|(_, item)| item.clone()));
+    let Some(item) = item else { return false };
+    let mut menu = ItemMenu { item, shelf, left: x.clamp(12, PANEL_W-12-ItemMenu::WIDTH), top:y, selected:None };
+    menu.top = menu.top.clamp(54, panel_height()-12-menu.height());
+    CLIP_SEARCH.set(false);
+    ITEM_MENU.set(Some(menu));
+    SetForegroundWindow(h);
+    SetFocus(h);
+    InvalidateRect(h, null(), 0);
+    true
+}
+
+unsafe fn finish_item_menu(h: HWND, action: Option<usize>) {
+    let Some(ItemMenu { item, shelf, .. }) = ITEM_MENU.replace(None) else { return };
+    if !PRIVATE.get() && HISTORY.with_borrow(|history| history.list.iter()
+        .any(|entry| std::rc::Rc::ptr_eq(&entry.value, &item.value)))
+    {
+        match action {
+            Some(0) => toast(if matches!(&*item.value, Content::Path(path) if !valid(path)) {
+                "File is no longer available"
+            } else if history::copy(CLOCK.get(), &item.value) {
+                if shelf { "File copied" } else { "Copied" }
+            } else { "Clipboard busy" }),
+            Some(1) => {
+                let changed = HISTORY.with_borrow_mut(|history| {
+                    let Some(entry) = history.list.iter_mut()
+                        .find(|entry| std::rc::Rc::ptr_eq(&entry.value, &item.value)) else { return false };
+                    entry.pin = !entry.pin;
+                    true
+                });
+                if changed {
+                    if shelf { sysctrl::save_shelf(); }
+                    reset_clip_scroll();
+                    toast(if item.pin { "Unpinned" } else { "Pinned to top" });
+                }
+            }
+            Some(2) => if let Content::Path(path) = &*item.value
+                && !crate::show_in_explorer(path)
+            {
+                toast("File is no longer available");
+            },
+            _ => {}
+        }
+    }
+    InvalidateRect(h, null(), 0);
+}
+
 unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
+    if (230..=254).contains(&y) {
+        if (14..=390).contains(&x) {
+            CLIP_SEARCH.set(true);
+            SetForegroundWindow(h);
+            SetFocus(h);
+        } else if (397..=459).contains(&x) {
+            CLIP_QUERY.with_borrow_mut(Vec::clear);
+            reset_clip_scroll();
+        } else if (468..=606).contains(&x) {
+            clipboard_undo(h);
+        }
+        InvalidateRect(h, null(), 0);
+        return;
+    }
+    CLIP_SEARCH.set(false);
     // Left column: COPIED (x = 14..304)
     if (14..=304).contains(&x) {
         if (68..=92).contains(&y) {
+            if (149..=187).contains(&x) && CAPTURE.get() {
+                PAUSE_MENU.set(true);
+                PAUSE_CHOICE.set(None);
+                SetForegroundWindow(h);
+                SetFocus(h);
+                InvalidateRect(h, null(), 0);
+                return;
+            }
             if (192..=236).contains(&x) {
                 let msg = toggle_capture();
                 toast(msg);
@@ -720,18 +1176,14 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
             }
             let target_row = CLIP_SCROLL.get() + vis_row;
             let hit = HISTORY.with_borrow(|his| {
-                his.list
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, it)| !file(&it.value))
+                clipboard_items(his, false)
                     .nth(target_row)
                     .map(|(idx, it)| (idx, it.clone()))
             });
             if let Some((idx, item)) = hit {
                 if (272..=296).contains(&x) {
                     HISTORY.with_borrow_mut(|his| {
-                        his.list.remove(idx);
-                        his.index = 0;
+                        his.remove(idx);
                     });
                     toast("Removed");
                 } else if history::copy(CLOCK.get(), &item.value) {
@@ -747,10 +1199,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
     // Right column: SHELF (x = 316..606)
     if (316..=606).contains(&x) {
         if (68..=92).contains(&y) && (544..=596).contains(&x) {
-            HISTORY.with_borrow_mut(|his| {
-                his.list.retain(|it| !file(&it.value));
-                his.index = 0;
-            });
+            HISTORY.with_borrow_mut(History::clear_shelf);
             SHELF_SCROLL.set(0);
             sysctrl::save_shelf();
             toast("Shelf cleared");
@@ -765,10 +1214,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
             let tile_idx = row * 3 + col;
             let target_row = SHELF_SCROLL.get() + tile_idx;
             let hit = HISTORY.with_borrow(|his| {
-                his.list
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, it)| file(&it.value))
+                clipboard_items(his, true)
                     .nth(target_row)
                     .map(|(idx, it)| (idx, it.clone()))
             });
@@ -776,8 +1222,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
                 // Top-right × remove corner on tile
                 if lx >= 62 && ly <= 22 {
                     HISTORY.with_borrow_mut(|his| {
-                        his.list.remove(idx);
-                        his.index = 0;
+                        his.remove(idx);
                     });
                     sysctrl::save_shelf();
                     toast("Removed");
@@ -801,9 +1246,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
                     DRAG.set(true);
                     let dragged = DragDetect(h, press) != 0;
                     if dragged {
-                        if !crate::drag(h, p) {
-                            toast("File not dropped");
-                        }
+                        toast(if crate::drag(h, p) {"File dropped"} else {"Right-click to copy file"});
                     } else {
                         let s = history::path(p).to_string_lossy().to_string();
                         open(&s);
@@ -1046,24 +1489,39 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
         Tab::Clipboard => {
             let (clip_total, shelf_total) = HISTORY.with_borrow(|his| {
                 (
-                    his.list.iter().filter(|it| !file(&it.value)).count(),
-                    his.list.iter().filter(|it| file(&it.value)).count(),
+                    clipboard_items(his, false).count(),
+                    clipboard_items(his, true).count(),
                 )
             });
 
             glass(14, 60, 304, 224, 11.0);
             SelectObject(dc, f_card_title);
             SetTextColor(dc, bgr(185, 185, 185));
-            let mut r_cl = RECT { left: px(28), right: px(184), top: px(70), bottom: px(92) };
+            let mut r_cl = RECT { left: px(28), right: px(122), top: px(70), bottom: px(92) };
             let mut clw = wide(&format!("COPIED  ·  {clip_total}"));
             DrawTextW(dc, clw.as_mut_ptr(), -1, &mut r_cl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             let cap_on = CAPTURE.get();
+            let pause = capture_pause_seconds();
+            if cap_on || pause.is_some() {
+                let left = if pause.is_some() { 124 } else { 163 };
+                rrect(left, 70, 187, 90, 10.0, c_inner, None);
+                SelectObject(dc, f_icon_sm);
+                SetTextColor(dc, if pause.is_some() { bgr(255,180,103) } else { bgr(206,206,214) });
+                let mut icon = RECT{left:px(left),right:px(left+24),top:px(70),bottom:px(90)};
+                DrawTextW(dc, wide("\u{E916}").as_mut_ptr(), -1, &mut icon, DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                if let Some(seconds) = pause {
+                    SelectObject(dc, f_sub_sm);
+                    let mut bounds = RECT{left:px(left+22),right:px(185),top:px(70),bottom:px(90)};
+                    DrawTextW(dc, wide(&format!("{:02}:{:02}",seconds/60,seconds%60)).as_mut_ptr(),
+                        -1, &mut bounds, DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                }
+            }
             rrect(192, 70, 236, 90, 10.0, if cap_on { c_active_tab } else { c_inner }, cap_on.then_some(c_active_ring));
             SelectObject(dc, f_sub_sm);
             SetTextColor(dc, if cap_on { blue } else { bgr(178, 178, 190) });
             let mut r_cap = RECT { left: px(192), right: px(236), top: px(70), bottom: px(90) };
-            let mut capw = wide(if cap_on { "●  On" } else { "Off" });
+            let mut capw = wide(if pause.is_some() { "Resume" } else if cap_on { "●  On" } else { "Off" });
             DrawTextW(dc, capw.as_mut_ptr(), -1, &mut r_cap, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             rrect(242, 70, 294, 90, 10.0, c_inner, None);
@@ -1088,15 +1546,19 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             DrawTextW(dc, scw.as_mut_ptr(), -1, &mut r_sc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             let hot_cr = HOT_COL_ROW.get();
+            let filtering = CLIP_QUERY.with_borrow(|query| !query.is_empty());
             HISTORY.with_borrow(|his| {
                 let c_skip = CLIP_SCROLL.get().min(clip_total.saturating_sub(4));
                 CLIP_SCROLL.set(c_skip);
-                let clips: Vec<_> = his.list.iter().filter(|it| !file(&it.value)).skip(c_skip).take(4).collect();
+                let clips: Vec<_> = clipboard_items(his, false).skip(c_skip).take(4).map(|(_, it)| it).collect();
                 if clips.is_empty() {
                     SelectObject(dc, f_sub_sm);
                     SetTextColor(dc, bgr(185, 185, 185));
                     let mut r = RECT { left: px(28), right: px(290), top: px(150), bottom: px(226) };
-                    let mut w = wide(if cap_on { "Copy text or an image\nto see it here." } else { "Toggle 'On' above to\nsave copied items." });
+                    let mut w = wide(if filtering {
+                        "No matching clipboard items"
+                    } else if pause.is_some() { "Clipboard capture is paused." }
+                    else if cap_on { "Copy text or an image\nto see it here." } else { "Toggle 'On' above to\nsave copied items." });
                     DrawTextW(dc, w.as_mut_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK);
                 } else {
                     for (i, item) in clips.iter().enumerate() {
@@ -1115,14 +1577,24 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                         DrawTextW(dc, tw.as_mut_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                         SetTextColor(dc, bgr(185, 185, 185));
                         let mut rx = RECT { left: px(236), right: px(292), top: px(y0), bottom: px(y0 + 26) };
-                        let mut xw = if hot_cr==(0,i){rx.left=px(272);wide("×")}else{wide(&format!("{}m ago",item.created.elapsed().as_secs()/60))};
+                        let mut xw = if hot_cr==(0,i){rx.left=px(272);wide("×")}
+                            else if item.pin {wide("Pinned")}
+                            else{wide(&format!("{}m ago",item.created.elapsed().as_secs()/60))};
                         DrawTextW(dc, xw.as_mut_ptr(), -1, &mut rx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     }
                 }
 
                 let s_skip = SHELF_SCROLL.get().min(shelf_total.saturating_sub(6));
                 SHELF_SCROLL.set(s_skip);
-                let files: Vec<_> = his.list.iter().filter(|it| file(&it.value)).skip(s_skip).take(6).collect();
+                let files: Vec<_> = clipboard_items(his, true).skip(s_skip).take(6).map(|(_, it)| it).collect();
+                if filtering && files.is_empty() {
+                    SelectObject(dc, f_sub_sm);
+                    SetTextColor(dc, bgr(185, 185, 185));
+                    let mut bounds = RECT { left: px(328), right: px(594), top: px(96), bottom: px(216) };
+                    DrawTextW(dc, wide("No matching Shelf files").as_mut_ptr(), -1, &mut bounds,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    return;
+                }
                 { // Large Icon View: 3 columns × 2 rows (filled icons + subtle dashed '+' slots)
                     for i in 0..6 {
                         let col = (i % 3) as i32;
@@ -1154,12 +1626,18 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                                 let mut xw = wide("\u{00D7}");
                                 DrawTextW(dc, xw.as_mut_ptr(), -1, &mut rx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                             }
+                            if item.pin {
+                                SelectObject(dc, f_icon_sm);
+                                SetTextColor(dc, bgr(195, 195, 205));
+                                let mut pin = RECT { left:px(tx+5), right:px(tx+23), top:px(ty+5), bottom:px(ty+22) };
+                                DrawTextW(dc, wide("\u{E718}").as_mut_ptr(), -1, &mut pin, DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                            }
                             SelectObject(dc, f_sub_sm);
                             SetTextColor(dc, bgr(220, 220, 230));
                             let mut rn = RECT { left: px(tx + 4), right: px(tx + 78), top: px(ty + 34), bottom: px(ty + 53) };
                             let mut nw = wide(&item.value.title());
                             DrawTextW(dc, nw.as_mut_ptr(), -1, &mut rn, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                        } else {
+                        } else if !filtering {
                             // Subtle empty drop slot (1:1 mockup_03 style)
                             if let Some(a) = aa.as_ref() {
                                 a.stroke_round_rect(pxf(tx as f32), pxf(ty as f32), pxf(82.0), pxf(55.0), pxf(12.0), 1.0, argb(34, 255, 255, 255));
@@ -1173,26 +1651,86 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                     }
                 }
             });
-            if let Some(idx) = IMAGE_PREVIEW.get() {
-                HISTORY.with_borrow(|his| {
-                    if let Some(item) = his.list.get(idx)
-                        && let Content::Image(b) = &*item.value
-                    {
-                        rrect(14, 54, 626, 232, 16.0, argb(255, 8, 8, 10), Some(argb(40, 255, 255, 255)));
-                        let preview_rect = RECT { left: px(22), top: px(62), right: px(618), bottom: px(208) };
+            let query = CLIP_QUERY.with_borrow(|query| String::from_utf16_lossy(query));
+            let can_undo = HISTORY.with_borrow(History::can_undo);
+            for (left, right, label, enabled) in [
+                (14, 390, if CLIP_SEARCH.get() {format!("{}│",query)}
+                    else if query.is_empty() {"Search Clipboard and Shelf".into()} else {query.clone()}, true),
+                (397, 459, "Reset".into(), !query.is_empty()),
+                (468, 606, "Undo removal".into(), can_undo),
+            ] {
+                rrect(left, 230, right, 254, 8.0, c_inner, (left == 14 && CLIP_SEARCH.get()).then_some(c_active_ring));
+                SelectObject(dc,f_sub_sm);
+                SetTextColor(dc, if enabled { bgr(235,235,242) } else { bgr(130,130,140) });
+                let mut bounds=RECT{left:px(left+9),right:px(right-9),top:px(230),bottom:px(254)};
+                DrawTextW(dc,wide(&label).as_mut_ptr(),-1,&mut bounds,
+                    DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX|if left==14 {DT_LEFT}else{DT_CENTER});
+            }
+            ITEM_MENU.with_borrow(|menu| {
+                let Some(menu) = menu else { return };
+                let (left, right) = (menu.left, menu.left+ItemMenu::WIDTH);
+                rrect(left,menu.top,right,menu.top+menu.height(),14.0,
+                    argb(255,21,21,24),Some(argb(58,255,255,255)));
+                for (index, (glyph, label)) in menu.options().enumerate() {
+                    let y = menu.top+ItemMenu::INSET+index as i32*ItemMenu::ROW;
+                    if menu.selected == Some(index) {
+                        rrect(left+5,y,right-5,y+ItemMenu::ROW,9.0,c_inner_hot,Some(c_active_ring));
+                    }
+                    let mut bounds = RECT{left:px(left+10),right:px(left+31),top:px(y),bottom:px(y+ItemMenu::ROW)};
+                    SelectObject(dc,f_icon_sm);
+                    SetTextColor(dc,bgr(175,175,187));
+                    DrawTextW(dc,wide(glyph).as_mut_ptr(),-1,&mut bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                    bounds.left=px(left+36);
+                    bounds.right=px(right-10);
+                    SelectObject(dc,f_sub);
+                    SetTextColor(dc,bgr(235,235,242));
+                    DrawTextW(dc,wide(label).as_mut_ptr(),-1,&mut bounds,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                }
+            });
+            if PAUSE_MENU.get() {
+                rrect(110, 96, 286, 193, 14.0, argb(255, 21, 21, 24), Some(argb(58, 255, 255, 255)));
+                SelectObject(dc, f_card_title);
+                SetTextColor(dc, bgr(237,237,242));
+                let mut title = RECT{left:px(121),right:px(276),top:px(102),bottom:px(122)};
+                DrawTextW(dc, wide("Pause capture").as_mut_ptr(), -1, &mut title, DT_LEFT|DT_VCENTER|DT_SINGLELINE);
+                for (index, (left, top)) in PAUSE_OPTIONS.into_iter().enumerate() {
+                    let selected = PAUSE_CHOICE.get() == Some(index);
+                    rrect(left,top,left+75,top+27,9.0,
+                        if selected { c_inner_hot } else { c_inner },
+                        if selected { Some(c_active_ring) } else { None });
+                    SelectObject(dc, f_sub);
+                    SetTextColor(dc, bgr(235,235,242));
+                    let mut bounds = RECT{left:px(left),right:px(left+75),top:px(top),bottom:px(top+27)};
+                    DrawTextW(dc, wide(&format!("{} min",PAUSE_MINUTES[index])).as_mut_ptr(),
+                        -1,&mut bounds,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                }
+            }
+            IMAGE_PREVIEW.with_borrow(|preview| {
+                    if let Some(Content::Image(b)) = preview.as_deref() {
+                        rrect(14, 54, 606, 376, 16.0, argb(255, 8, 8, 10), Some(argb(40, 255, 255, 255)));
+                        let preview_rect = RECT { left: px(22), top: px(62), right: px(598), bottom: px(350) };
                         history::preview(dc, b, preview_rect);
                         SelectObject(dc, f_sub_sm);
                         SetTextColor(dc, bgr(165, 165, 174));
-                        let mut rc = RECT { left: px(22), right: px(618), top: px(208), bottom: px(230) };
+                        let mut rc = RECT { left: px(22), right: px(598), top: px(350), bottom: px(374) };
                         let mut cw = wide("Space or click to close");
                         DrawTextW(dc, cw.as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     }
-                });
-            }
+            });
         }
         Tab::Timer => {
             let timer = timer_status();
             glass(20,60,600,if timer.is_some(){232}else{272},16.0);
+            rrect(106,TIMER_LABEL_TOP,512,TIMER_LABEL_BOTTOM,9.0,c_inner,
+                EDIT_TIMER_LABEL.get().then_some(c_active_ring));
+            SelectObject(dc,f_sub);
+            let mut label = TIMER_LABEL.with_borrow(|label| String::from_utf16_lossy(label));
+            let placeholder = label.is_empty() && !EDIT_TIMER_LABEL.get();
+            SetTextColor(dc,if placeholder {bgr(173,173,183)} else {bgr(245,245,248)});
+            if placeholder {label.push_str("Timer name (optional)");}
+            if EDIT_TIMER_LABEL.get() {label.push('│');}
+            let mut name_bounds = RECT{left:px(118),right:px(500),top:px(TIMER_LABEL_TOP),bottom:px(TIMER_LABEL_BOTTOM)};
+            DrawTextW(dc,wide(&label).as_mut_ptr(),-1,&mut name_bounds,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
             let (top,bottom)=if timer.is_some(){(TIMER_FOOTER_TOP,TIMER_FOOTER_BOTTOM)}else{(TIMER_CUSTOM_TOP,TIMER_CUSTOM_BOTTOM)};
             let icon_label = |mut bounds: RECT, icon: &str, label: &str, font: HFONT, icon_color: u32| {
                 const FLAGS: u32 = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
@@ -1273,7 +1811,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 SetTextColor(dc, bgr(165, 165, 174));
                 let mut rs = RECT { left: px(72), right: px(184), top: px(166), bottom: px(188) };
                 let mut sw = wide(if label.is_empty() { if running { "Focus" } else { "Paused" } } else { &label });
-                DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
                 // Pause/Resume glyph
                 SelectObject(dc, f_icon_sm);
@@ -1361,6 +1899,57 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             SetTextColor(dc, bgr(185, 185, 185));
 
         }
+        Tab::System if MEMORY_OPEN.get() => {
+            glass(14,60,606,302,16.0);
+            rrect(28,69,56,97,14.0,c_inner,None);
+            let label = |s: &str, mut bounds: RECT, font: HFONT, color: u32, flags: u32| {
+                SelectObject(dc,font);
+                SetTextColor(dc,color);
+                DrawTextW(dc,wide(s).as_mut_ptr(),-1,&mut bounds,
+                    flags|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            };
+            let bounds = |l,t,r,b| RECT{left:px(l),top:px(t),right:px(r),bottom:px(b)};
+            let white = bgr(235,235,242);
+            let muted = bgr(174,174,185);
+            label("\u{E76B}",bounds(28,69,56,97),f_icon_sm,white,DT_CENTER);
+            label("Memory usage",bounds(68,65,450,101),f_body,white,DT_LEFT);
+            label("RAM in use",bounds(476,68,578,98),f_sub_sm,muted,DT_RIGHT);
+            MEMORY_ROWS.with_borrow(|rows| {
+                let Some(rows) = rows else {
+                    label("Checking running apps…",bounds(26,115,590,260),f_sub,muted,DT_CENTER);
+                    return;
+                };
+                let Some(highest) = rows.first() else {
+                    label("Memory usage is unavailable",bounds(26,115,590,260),f_sub,muted,DT_CENTER);
+                    return;
+                };
+                let list_bottom = 104+rows.len() as i32*34;
+                rrect(27,104,593,list_bottom,13.0,argb(255,25,25,28),Some(argb(23,255,255,255)));
+                for (index, app) in rows.iter().enumerate() {
+                    let top = 104+index as i32*34;
+                    if index > 0 && let Some(a) = aa.as_ref() {
+                        a.fill_round_rect(pxf(71.0),pxf(top as f32),pxf(504.0),1.0,0.5,argb(26,255,255,255));
+                    }
+                    rrect(38,top+5,62,top+29,7.0,argb(255,38,38,44),None);
+                    if !app.executable.as_ref().is_some_and(|path| {
+                        sysctrl::draw_shell_icon(dc,path,px(40),px(top+7),px(20))
+                    }) {
+                        label("\u{ECAA}",bounds(38,top,62,top+34),f_icon_sm,muted,DT_CENTER);
+                    }
+                    label(app.display_name(),bounds(73,top,350,top+34),f_sub,white,DT_LEFT);
+                    if let Some(a) = aa.as_ref() {
+                        let width = 128.0*app.bytes as f32/highest.bytes as f32;
+                        a.fill_round_rect(pxf(361.0),pxf((top+15) as f32),pxf(128.0),pxf(4.0),pxf(2.0),c_track);
+                        let fill = if index == 0 { argb(255,120,174,239) } else { argb(255,112,132,160) };
+                        a.fill_round_rect(pxf(361.0),pxf((top+15) as f32),pxf(width.max(2.0)),pxf(4.0),pxf(2.0),fill);
+                    }
+                    let mib = app.bytes as f64/1_048_576.0;
+                    let amount = if mib >= 1024.0 {format!("{:.1} GB",mib/1024.0)} else {format!("{mib:.0} MB")};
+                    label(&amount,bounds(500,top,578,top+34),f_body,white,DT_RIGHT);
+                }
+                label("Working set · Same-name processes grouped",bounds(40,278,580,298),f_sub_sm,muted,DT_LEFT);
+            });
+        }
         Tab::System => {
             let m = sysctrl::system_snapshot();
             // 2×2 aesthetic dark black glass metric cards with progress bars & tinted icons
@@ -1408,6 +1997,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 &format!("{:.1} / {:.1} GB used", m.ram_used_gb, m.ram_total_gb),
                 Some((m.ram_pct as i32, blue_argb)),
             );
+            rrect(268,70,290,92,11.0,c_inner,None);
+            SelectObject(dc,f_icon_sm);
+            SetTextColor(dc,bgr(221,221,230));
+            let mut memory_link = RECT{left:px(268),right:px(290),top:px(70),bottom:px(92)};
+            DrawTextW(dc,wide("\u{E76C}").as_mut_ptr(),-1,&mut memory_link,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
 
             draw_metric(
                 316, 60, 606, 174, "\u{EDA2}",

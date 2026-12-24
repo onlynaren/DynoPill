@@ -52,18 +52,79 @@ pub fn file(v: &Content) -> bool {
 pub struct History {
     pub list: Vec<Item>,
     pub index: usize,
+    removed: Vec<(usize, Item)>,
+}
+
+#[test]
+fn undo_restores_only_the_last_removal_without_duplicates() {
+    let mut history = History::default();
+    history.add(Content::Text("first".into()));
+    history.add(Content::Text("second".into()));
+    history.clear_clips();
+    history.add(Content::Text("second".into()));
+    assert_eq!(history.undo(60), 1);
+    assert_eq!(history.list[0].value.title(), "second");
+    assert_eq!(history.list[1].value.title(), "first");
+    assert!(!history.can_undo());
 }
 impl History {
     pub fn current(&self) -> Option<Item> {
         self.list.get(self.index).cloned()
     }
     pub fn clear_clips(&mut self) {
-        self.list.retain(|x| file(&x.value));
+        self.remove_matching(|item| !file(&item.value));
+    }
+    pub fn clear_shelf(&mut self) {
+        self.remove_matching(|item| file(&item.value));
+    }
+    fn remove_matching(&mut self, mut matches: impl FnMut(&Item) -> bool) {
+        let mut index = 0;
+        let mut removed = Vec::new();
+        self.list.retain(|item| {
+            let take = matches(item);
+            if take {
+                removed.push((index, item.clone()));
+            }
+            index += 1;
+            !take
+        });
+        if !removed.is_empty() {
+            self.removed = removed;
+        }
         self.index = 0;
+    }
+    pub fn remove(&mut self, index: usize) {
+        if index < self.list.len() {
+            self.removed = vec![(index, self.list.remove(index))];
+            self.index = 0;
+        }
+    }
+    pub fn can_undo(&self) -> bool {
+        !self.removed.is_empty()
+    }
+    pub fn undo(&mut self, lifetime: u64) -> usize {
+        let mut restored = 0;
+        for (index, item) in std::mem::take(&mut self.removed) {
+            let is_file = file(&item.value);
+            if (!is_file && item.created.elapsed().as_secs() >= lifetime)
+                || self.list.iter().any(|entry| entry.value == item.value)
+                || self.list.iter().filter(|entry| file(&entry.value) == is_file).count()
+                    >= if is_file { 50 } else { 20 }
+                || self.list.iter().map(|entry| entry.value.bytes()).sum::<usize>()
+                    + item.value.bytes() > LIMIT
+            {
+                continue;
+            }
+            self.list.insert(index.min(self.list.len()), item);
+            restored += 1;
+        }
+        self.index = 0;
+        restored
     }
     pub fn expire(&mut self, seconds: u64) {
         self.list
             .retain(|x| file(&x.value) || x.created.elapsed().as_secs() < seconds);
+        self.removed.retain(|(_, x)| file(&x.value) || x.created.elapsed().as_secs() < seconds);
         self.index = self.index.min(self.list.len().saturating_sub(1))
     }
     pub fn add(&mut self, v: Content) -> bool {
@@ -169,7 +230,7 @@ unsafe fn bytes(fmt: u32) -> Option<Vec<u8>> {
     Some(b)
 }
 // Keep one internal format for the existing thumbnail, paste, and PNG export code.
-fn image_buffer(width: i32, height: i32) -> Option<Vec<u8>> {
+pub(crate) fn image_buffer(width: i32, height: i32) -> Option<Vec<u8>> {
     if !(1..=16384).contains(&width) || !(1..=16384).contains(&height.unsigned_abs()) {
         return None;
     }
@@ -346,7 +407,15 @@ pub unsafe fn copy(h: HWND, v: &Content) -> bool {
             tmp = wide(s).into_iter().flat_map(u16::to_le_bytes).collect();
             (u32::from(CF_UNICODETEXT), &tmp)
         }
-        Content::Path(_) => return false,
+        Content::Path(path) => {
+            // DROPFILES followed by a UTF-16 file list, terminated with a second NUL.
+            let mut drop = vec![0; 20];
+            drop[0] = 20;
+            drop[16] = 1;
+            drop.extend(path.iter().chain(std::iter::once(&0)).flat_map(|unit| unit.to_le_bytes()));
+            tmp = drop;
+            (u32::from(CF_HDROP), &tmp)
+        }
     };
     let mem = GlobalAlloc(GMEM_MOVEABLE, b.len());
     if mem.is_null() {

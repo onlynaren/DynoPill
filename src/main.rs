@@ -450,6 +450,7 @@ unsafe fn tick() {
         let _ = sysctrl::sample_net();
         InvalidateRect(PANEL.get(), null(), 0);
     }
+    dashboard::memory_tick(n);
     // Poll Bluetooth devices every ~6s for connect/disconnect notch alerts
     if n % 120 == 0 && !DRAG.get() {
         sysctrl::refresh_bt(PANEL.get(), true);
@@ -474,6 +475,12 @@ unsafe fn tick() {
         return;
     }
     status_pill::poll(n);
+    if n % 100 == 0 && !DRAG.get() && (settings::yes("media_pill") || dashboard::showing_home()) {
+        desktop::media(60);
+    }
+    if n % 20 == 0 && desktop::playback().2 && (settings::yes("media_pill") || dashboard::showing_home()) {
+        refresh();
+    }
     if dashboard::active() && dashboard::clear_expired_toast() {
         InvalidateRect(PANEL.get(), null(), 0);
     }
@@ -781,11 +788,13 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
             }
         } else {
             let text=summary();
-            let clock_txt = if text.is_empty(){settings::time()}else{text};
-            if (CHARGING.get() || timer_status().is_some() || desktop::playback().2) && !PRIVATE.get() {
+            let has_summary = !text.is_empty();
+            let clock_txt = if has_summary{text}else{settings::time()};
+            let (pos,len,playing)=desktop::playback();
+            let show_media = settings::yes("media_pill") && playing;
+            if (CHARGING.get() || timer_status().is_some() || show_media) && !PRIVATE.get() {
                 let timer=timer_status().is_some();
-                let (pos,_,playing)=desktop::playback();
-                let clock_txt=if playing && !timer && summary().is_empty(){format!("{:02}:{:02}",pos/60,pos%60)}else{clock_txt};
+                let clock_txt=if show_media && len>0 && !timer && !has_summary{format!("{:02}:{:02}",pos/60,pos%60)}else{clock_txt};
                 let dpi = desktop::dpi(h);
                 let s = |v: i32| v * dpi / 96;
                 // Crisp anti-aliased native Fluent/MDL2 lightning bolt glyph
@@ -796,7 +805,7 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
                 let oi = SelectObject(dc, icon_font);
                 SetTextColor(dc, if timer{0x0a9fff}else{settings::text_color()});
                 let mut ir = RECT { left: s(8), right: s(28), top: 0, bottom: rect.bottom };
-                let mut iw=wide(if timer{"\u{E916}"}else if playing{"\u{E8D6}"}else{"\u{E945}"});
+                let mut iw=wide(if timer{"\u{E916}"}else if show_media{"\u{E8D6}"}else{"\u{E945}"});
                 DrawTextW(dc, iw.as_mut_ptr(), -1, &mut ir, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(dc, oi);
                 DeleteObject(icon_font);
@@ -869,6 +878,19 @@ unsafe fn shelf_data_object(p: &[u16]) -> Option<*mut c_void> {
     (!obj.is_null()).then_some(obj)
 }
 
+unsafe fn show_in_explorer(path: &[u16]) -> bool {
+    if !valid(path) {
+        return false;
+    }
+    let mut item = null_mut();
+    if SHParseDisplayName(path.as_ptr(), null_mut(), &mut item, 0, null_mut()) < 0 {
+        return false;
+    }
+    let result = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+    CoTaskMemFree(item.cast());
+    result >= 0
+}
+
 unsafe fn release_data_object(obj: *mut c_void) {
     type Release = unsafe extern "system" fn(*mut c_void) -> u32;
     let table = *(obj as *const *const Release);
@@ -887,7 +909,7 @@ unsafe fn drag(h: HWND, p: &[u16]) -> bool {
 }
 
 #[test]
-fn shelf_data_object_exposes_a_native_file_drop() {
+fn pinned_shelf_file_exposes_a_native_file_drop() {
     use std::io::Write;
     let file = std::env::temp_dir().join(format!(
         "dynopill-shelf-{}-{}.png",
@@ -897,8 +919,11 @@ fn shelf_data_object_exposes_a_native_file_drop() {
     std::fs::File::create_new(&file).unwrap().write_all(b"test file").unwrap();
     unsafe {
         assert!(OleInitialize(null()) >= 0);
-        let path = wide(&file.to_string_lossy());
-        let obj = shelf_data_object(&path).expect("file data object");
+        let mut history = History::default();
+        assert!(history.add(Content::Path(wide(&file.to_string_lossy()))));
+        history.list[0].pin = true;
+        let Content::Path(path) = &*history.list[0].value else { unreachable!() };
+        let obj = shelf_data_object(path).expect("pinned file data object");
         type GetData = unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32;
         let table = *(obj as *const *const *const c_void);
         let get_data: GetData = std::mem::transmute(*table.add(3));
@@ -1025,7 +1050,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
         WM_TIMER if a == 6 => desktop::poll(),
         WM_TIMER if a == 2 => tick(),
         WM_TIMER if a == 3 => pulse(),
-        WM_TIMER if a == 4 => expire(),
+        WM_TIMER if a == 4 => {
+            update_capture_pause();
+            expire();
+        }
         WM_CLIPBOARDUPDATE => clipboard(),
         WM_WTSSESSION_CHANGE if a == 7 => {
             LOCKED.set(true);
@@ -1063,6 +1091,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             }
         }
         WM_KEYDOWN if h == PANEL.get() && !PRIVATE.get() => {
+            if a == 27 && dashboard::close_memory_view() {
+                return 0;
+            }
+            if dashboard::clipboard_key(h, a) {
+                return 0;
+            }
             if dashboard::editing_custom_timer() {
                 dashboard::custom_timer_key(h, a);
                 return 0;
@@ -1073,8 +1107,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
                 39 | 40 => select(1),
                 46 => HISTORY.with_borrow_mut(|x| {
                     if x.index < x.list.len() {
-                        x.list.remove(x.index);
-                        x.index = 0
+                        x.remove(x.index);
                     }
                 }),
                 13 => {
@@ -1099,6 +1132,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
             refresh()
         }
         WM_CHAR if h == PANEL.get() && !PRIVATE.get() => {
+            if dashboard::clipboard_char(h, a as u16) {
+                return 0;
+            }
             if dashboard::editing_custom_timer() {
                 dashboard::custom_timer_char(h, a);
                 return 0;
@@ -1135,6 +1171,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
         TRAY if b as u32 == WM_LBUTTONUP => toggle(),
         TRAY if b as u32 == WM_RBUTTONUP => menu(h),
         WM_RBUTTONUP => {
+            if h == PANEL.get() && dashboard::clipboard_menu(h, b as i16 as i32, (b >> 16) as i16 as i32) {
+                return 0;
+            }
             if PEEK.get() {
                 show(false)
             }
@@ -1290,6 +1329,7 @@ fn paths() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::DataExchange::AddClipboardFormatListener;
     use windows_sys::Win32::System::Memory::*;
     #[test]
     fn window_messages() {
@@ -1323,6 +1363,16 @@ mod tests {
             assert!(!clock.is_null() && !panel.is_null());
             CLOCK.set(clock);
             PANEL.set(panel);
+            SESSION.set(true);
+            CAPTURE.set(AddClipboardFormatListener(clock) != 0);
+            assert!(pause_capture(15));
+            assert!(!CAPTURE.get());
+            assert!(capture_pause_seconds().is_some_and(|seconds| (899..=900).contains(&seconds)));
+            assert_eq!(toggle_capture(), "Capture resumed");
+            assert!(CAPTURE.get() && capture_pause_seconds().is_none());
+            assert!(pause_capture(0));
+            SendMessageW(clock, WM_TIMER, 4, 0);
+            assert!(CAPTURE.get() && capture_pause_seconds().is_none());
             desktop::AWARE.set(false);
             DragAcceptFiles(panel, 1);
             layout(clock, true);

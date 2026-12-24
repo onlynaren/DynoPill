@@ -107,8 +107,14 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
                 let (name,artist)=s.split_once("   ·   ").unwrap_or((if s.is_empty(){"No media"}else{&s},""));
                 if c.height>1{
                     title("Now Playing");
+                    let artwork = desktop::draw_artwork(dc, RECT {
+                        left: px(c.x+10), right: px(c.x+35),
+                        top: px(top+35), bottom: px(top+60),
+                    });
                     if let Some(a)=aa{
-                        a.fill_glass_rect(px(c.x+10) as f32,px(top+35) as f32,px(25) as f32,px(25) as f32,5.,0xffffbc74,0xff95164c,None);
+                        if !artwork {
+                            a.fill_glass_rect(px(c.x+10) as f32,px(top+35) as f32,px(25) as f32,px(25) as f32,5.,0xffffbc74,0xff95164c,None);
+                        }
                         let (pos,len,_) =desktop::playback();
                         let bar=|w:i32,color|a.fill_round_rect(px(c.x+10) as f32,px(top+73) as f32,px(w) as f32,px(3) as f32,2.,color);
                         bar(c.width-20,track);
@@ -119,7 +125,9 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
                             text(&format!("-{}",stamp((len-pos).max(0))),right-43,34,top+86,8,dim,false);
                         }
                     }
-                    text("\u{E8D6}",c.x+11,23,top+47,13,0xffffff,true);
+                    if !artwork {
+                        text("\u{E8D6}",c.x+11,23,top+47,13,0xffffff,true);
+                    }
                     text(name,c.x+42,c.width-47,top+42,10,0xffffff,false);
                     text(artist,c.x+42,c.width-47,top+54,9,dim,false);
                 }else{title(name)}

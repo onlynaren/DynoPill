@@ -10,14 +10,47 @@ use windows::{
 use windows_sys::Win32::{
     NetworkManagement::IpHelper::*, System::Threading::GetSystemTimes, UI::Accessibility::*,
 };
-type Response = (String, Option<String>);
-thread_local!{static PLAYBACK:Cell<(i64,i64,bool)>=const{Cell::new((0,0,false))};}
-pub fn playback()->(i64,i64,bool){PLAYBACK.get()}
+type Response = (String, Option<String>, Option<Vec<u8>>);
+#[derive(Clone, Copy, Default)]
+struct Playback {
+    position: i64,
+    length: i64,
+    playing: bool,
+    sampled: Option<Instant>,
+    rate: f64,
+}
+thread_local!{static PLAYBACK:Cell<Playback>=Cell::new(Playback::default());}
+pub fn playback()->(i64,i64,bool){
+    let state = PLAYBACK.get();
+    let elapsed = state.sampled.map_or(0.0, |when| when.elapsed().as_secs_f64());
+    let advance = if state.playing { elapsed * state.rate } else { 0.0 };
+    let position = (state.position as f64 / 10_000_000.0 + advance) as i64;
+    let length = state.length / 10_000_000;
+    (position.clamp(0, length), length, state.playing)
+}
+#[test]
+fn playback_position_advances_only_while_playing() {
+    let sampled = Some(Instant::now() - std::time::Duration::from_millis(2500));
+    PLAYBACK.set(Playback {
+        position: 460_000_000,
+        length: 1_370_000_000,
+        playing: true,
+        sampled,
+        rate: 1.0,
+    });
+    assert_eq!(playback(), (48, 137, true));
+    let state = PLAYBACK.get();
+    PLAYBACK.set(Playback { playing: false, ..state });
+    assert_eq!(playback(), (46, 137, false));
+    PLAYBACK.set(Playback { playing: true, ..Default::default() });
+    assert_eq!(playback(), (0, 0, true));
+}
 thread_local! {
 static HOOK:Cell<HWINEVENTHOOK>=const{Cell::new(null_mut())};
 static PLAYER:RefCell<Option<String>>=const{RefCell::new(None)};
-static MEDIA:RefCell<Option<Receiver<(Response,(i64,i64,bool))>>>=const{RefCell::new(None)};
+static MEDIA:RefCell<Option<Receiver<(Response,Playback)>>>=const{RefCell::new(None)};
 static TRACK:RefCell<String>=const{RefCell::new(String::new())};
+static ARTWORK:RefCell<Option<Vec<u8>>>=const{RefCell::new(None)};
 static LAST:Cell<Option<(u64,u64,u64,Instant)>>=const{Cell::new(None)};
 pub static SEARCH:RefCell<String>=const{RefCell::new(String::new())};
 pub static AWARE:Cell<bool>=const{Cell::new(true)};
@@ -80,15 +113,63 @@ unsafe fn evaluate(h: HWND) {
 pub fn clear() {
     PLAYER.set(None);
     MEDIA.set(None);
-    PLAYBACK.set((0,0,false));
+    PLAYBACK.set(Playback::default());
     TRACK.set(String::new());
+    ARTWORK.set(None);
     SEARCH.set(String::new());
     LAST.set(None);
 }
 pub fn track() -> String {
     TRACK.with_borrow(Clone::clone)
 }
-fn command(action: i32, chosen: Option<String>) -> windows::core::Result<Response> {
+pub unsafe fn draw_artwork(dc: HDC, rect: RECT) -> bool {
+    ARTWORK.with_borrow(|image| {
+        if let Some(image) = image {
+            history::preview(dc, image, rect);
+            true
+        } else {
+            false
+        }
+    })
+}
+
+fn media_artwork(properties: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<Vec<u8>> {
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform,
+        ColorManagementMode, ExifOrientationMode,
+    };
+    let stream = properties.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+    if !(1..=8 * 1024 * 1024).contains(&stream.Size().ok()?) {
+        return None;
+    }
+    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
+    let (width, height) = (decoder.PixelWidth().ok()?, decoder.PixelHeight().ok()?);
+    let longest = width.max(height);
+    if width == 0 || height == 0 || longest > 8192 {
+        return None;
+    }
+    let scale = 128.min(longest);
+    let width = (width * scale / longest).max(1);
+    let height = (height * scale / longest).max(1);
+    let transform = BitmapTransform::new().ok()?;
+    transform.SetScaledWidth(width).ok()?;
+    transform.SetScaledHeight(height).ok()?;
+    let pixels = decoder.GetPixelDataTransformedAsync(
+        BitmapPixelFormat::Bgra8,
+        BitmapAlphaMode::Ignore,
+        &transform,
+        ExifOrientationMode::IgnoreExifOrientation,
+        ColorManagementMode::ColorManageToSRgb,
+    ).ok()?.join().ok()?.DetachPixelData().ok()?;
+    let mut image = history::image_buffer(width as i32, -(height as i32))?;
+    if image.len() - 40 != pixels.len() {
+        return None;
+    }
+    image[40..].copy_from_slice(&pixels);
+    Some(image)
+}
+
+fn command(action: i32, chosen: Option<String>, artwork: bool) -> windows::core::Result<Response> {
     let m = Manager::RequestAsync()?.join()?;
     let mut session = m.GetCurrentSession()?;
     let mut player = chosen;
@@ -96,7 +177,7 @@ fn command(action: i32, chosen: Option<String>) -> windows::core::Result<Respons
         let sessions = m.GetSessions()?;
         let count = sessions.Size()?;
         if count == 0 {
-            return Ok(("No available player".into(), None));
+            return Ok(("No available player".into(), None, None));
         }
         let name = player
             .clone()
@@ -109,7 +190,7 @@ fn command(action: i32, chosen: Option<String>) -> windows::core::Result<Respons
             }
         }
         if index.is_none() && action != 66 {
-            return Ok(("Player disconnected".into(), None));
+            return Ok(("Player disconnected".into(), None, None));
         }
         let i = if action == 66 {
             (index.unwrap_or(0) + 1) % count
@@ -133,12 +214,33 @@ fn command(action: i32, chosen: Option<String>) -> windows::core::Result<Respons
         _ => true,
     };
     if !ok {
-        return Ok(("Control unavailable for this player".into(), player));
+        return Ok(("Control unavailable for this player".into(), player, None));
     }
-    if let Ok(t)=session.GetTimelineProperties(){
-        let playing=session.GetPlaybackInfo().and_then(|p|p.PlaybackStatus()).is_ok_and(|s|s==windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-        PLAYBACK.set((t.Position()?.Duration.max(0)/10000000,t.EndTime()?.Duration.max(0)/10000000,playing));
+    let info = session.GetPlaybackInfo().ok();
+    let playing = info.as_ref().and_then(|p| p.PlaybackStatus().ok())
+        == Some(windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    let mut state = Playback { playing, ..Default::default() };
+    if let Ok(t) = session.GetTimelineProperties()
+        && let (Ok(pos), Ok(end)) = (t.Position(), t.EndTime())
+        && end.Duration > 0
+    {
+        let rate = info.and_then(|p| p.PlaybackRate().ok())
+            .and_then(|rate| rate.Value().ok())
+            .filter(|rate| rate.is_finite() && *rate > 0.0).unwrap_or(1.0);
+        let mut now = FILETIME::default();
+        unsafe { GetSystemTimeAsFileTime(&mut now) };
+        let now = (i64::from(now.dwHighDateTime) << 32) | i64::from(now.dwLowDateTime);
+        let age = t.LastUpdatedTime().ok().filter(|time| time.UniversalTime > 0)
+            .map_or(0.0, |time| now.saturating_sub(time.UniversalTime).max(0) as f64);
+        state.position = pos.Duration.max(0);
+        state.length = end.Duration;
+        state.sampled = Some(Instant::now());
+        state.rate = rate;
+        if playing {
+            state.position = state.position.saturating_add((age * rate) as i64).min(state.length);
+        }
     }
+    PLAYBACK.set(state);
     let p = session.TryGetMediaPropertiesAsync()?.join()?;
     Ok((
         format!("{}   ·   {}", p.Title()?, p.Artist()?)
@@ -146,6 +248,7 @@ fn command(action: i32, chosen: Option<String>) -> windows::core::Result<Respons
             .take(120)
             .collect(),
         player,
+        if artwork { media_artwork(&p) } else { None },
     ))
 }
 pub unsafe fn media(action: i32) {
@@ -154,15 +257,18 @@ pub unsafe fn media(action: i32) {
     }
     let (tx, rx) = mpsc::channel();
     MEDIA.set(Some(rx));
-    TRACK.set("Reading current media session…".into());
+    if action != 60 {
+        TRACK.set("Reading current media session…".into());
+    }
     let chosen = PLAYER.with_borrow(Clone::clone);
+    let artwork = dashboard::showing_home();
     std::thread::spawn(move || unsafe {
         let result = RoInitialize(RO_INIT_MULTITHREADED).and_then(|_| {
-            let text = command(action, chosen);
+            let text = command(action, chosen, artwork);
             RoUninitialize();
             text
         });
-        let _ = tx.send((result.unwrap_or_else(|_| ("Nothing playing".into(), None)),playback()));
+        let _ = tx.send((result.unwrap_or_else(|_| ("Nothing playing".into(), None, None)),PLAYBACK.get()));
     });
     SetTimer(CLOCK.get(), 6, 200, None);
     InvalidateRect(PANEL.get(),null(),0);
@@ -174,12 +280,13 @@ pub unsafe fn poll() {
     }
     MEDIA.set(None);
     KillTimer(CLOCK.get(), 6);
-    if let Some(Ok(((s, player),state))) = result
+    if let Some(Ok(((s, player, artwork),state))) = result
         && !PRIVATE.get()
     {
         PLAYBACK.set(state);
         PLAYER.set(player);
         TRACK.set(s);
+        ARTWORK.set(artwork);
         refresh()
     }
 }

@@ -215,11 +215,12 @@ public class DynoPillSettings:Window{
     }
     void Features(){
         Heading("File shelf");Switch("drops","Reveal drop targets",true,"Drag toward the clock to open the shelf and converter.");
-        Switch("persist","Remember shelf files",true,"Keeps local paths between sessions. Turning this off clears saved paths.");
+        Switch("persist","Remember shelf files",true,"Keeps local paths and pins between sessions. Turning this off clears saved paths and pins.");
         Heading("Clipboard");Switch("indicator","Show capture indicator",true,"The dot appears while clipboard capture is active.");
         Range("expiry","History lifetime",1,2880,1,2880," minutes","Pinned clipboard items expire too. 2880 minutes = 2 days.");
         Heading("Dashboard");Switch("battery","Show battery in the header",true);
         Switch("alerts","Show dashboard notifications",true);
+        Switch("media_pill","Show media timing in the collapsed pill",true,"Turn this off to keep media information in the Home dashboard.");
         Heading("Privacy");
         Switch("privacy_on_lock","Enter Privacy Mode when Windows locks",true,"When enabled, locking Windows pauses clipboard capture and clears in-memory clipboard and Shelf items. Use Ctrl + Alt + P after unlocking to resume.");
         Add(main,Text("Use Ctrl + Alt + P to toggle Privacy Mode manually.",14,muted));
@@ -324,18 +325,23 @@ public class DynoPillSettings:Window{
         Add(main,essentials);
         Heading("Clipboard and Shelf");
         GuideTip("Copy an item again","Click a text or image entry under Copied. Paste it wherever you need it.");
-        GuideTip("Open or attach a file","Click a Shelf tile to open it. Hold and drag the tile into another app’s file drop area to attach it.");
+        GuideTip("Find an item","Click Search Clipboard and Shelf and type part of the text or file name. Click Reset to show everything again.");
+        GuideTip("Open or attach a file","Click a Shelf tile to open it. Drag it into an app’s file drop area and look for the Windows copy cursor. If the drop fails, right-click the tile and choose Copy file.");
+        GuideTip("Pin or locate an item","Right-click a Clipboard or Shelf item and choose Pin to top. Shelf pins survive a restart when Remember shelf files is on. Right-click a Shelf file and choose Open in Explorer to locate it.");
+        GuideTip("Undo a removal","Use Undo removal to restore items from the last delete or clear, while those items are still available.","Ctrl","Z");
         GuideTip("Manage your items","Scroll over Copied or Shelf for more items. Use X to remove one, or use the capture control above Copied to pause clipboard capture.");
         Heading("Documents and Timer");
         GuideTip("Convert a file","Drag a file toward the clock and hover over Doc Converter. Release on a format to save beside the original, or hover over Back to return to the drop choices.");
         GuideTip("Open Document Studio","Use the shortcut to open the document workspace.","Ctrl","Alt","O");
         GuideTip("Set your own timer","In Timer, click the minutes, type a duration, and press Enter or click Start Custom. You can also use + and −.");
+        GuideTip("Name a timer","Type in Timer name before starting a preset or custom timer. The name appears on the countdown and in its completion alert.");
         Heading("Dashboard shortcuts");
         GuideTip("Keep the dashboard open","Click the pin in the dashboard header. Click it again to let the dashboard collapse when you move away.");
         GuideTip("Open Settings","Click the gear, use the tray menu, or use the shortcut.","Ctrl","Alt",",");
         GuideTip("Click through the clock","This shortcut dims the clock and pauses hover and drop targets. Press it again to restore them. If Ctrl + Space is in use, try Ctrl + Alt + Space.","Ctrl","Space");
         Heading("Privacy");
         GuideTip("Pause and clear with Privacy Mode","This pauses clipboard capture and clears in-memory Clipboard and Shelf items. Press the shortcut again to resume.","Ctrl","Alt","P");
+        GuideTip("Pause clipboard capture temporarily","In Clipboard, click the small timer icon beside On and choose a duration. The countdown shows when capture resumes. Click Resume to end the pause early.");
         GuideTip("Enter Privacy Mode when Windows locks","Turn on the matching switch under Features. After unlocking, use the Privacy Mode shortcut to resume.");
     }
     void Page(int i,bool keep=false){
