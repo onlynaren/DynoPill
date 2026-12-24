@@ -925,42 +925,16 @@ fn shelf_data_object_exposes_a_native_file_drop() {
     std::fs::remove_file(file).unwrap();
 }
 unsafe fn app_icon(want: u8) -> HICON {
-    const ICO: &[u8] = include_bytes!("../assets/dynopill.ico");
-    if ICO.len() >= 6 {
-        let count = u16::from_le_bytes([ICO[4], ICO[5]]) as usize;
-        let mut best: Option<(u32, u32)> = None;
-        for i in 0..count {
-            let off = 6 + i * 16;
-            if off + 16 > ICO.len() {
-                break;
-            }
-            let w = ICO[off];
-            let sz = u32::from_le_bytes([ICO[off + 8], ICO[off + 9], ICO[off + 10], ICO[off + 11]]);
-            let pos = u32::from_le_bytes([ICO[off + 12], ICO[off + 13], ICO[off + 14], ICO[off + 15]]);
-            if w == want {
-                best = Some((pos, sz));
-                break;
-            }
-            if best.is_none() {
-                best = Some((pos, sz));
-            }
-        }
-        if let Some((pos, sz)) = best
-            && (pos as usize + sz as usize) <= ICO.len()
-        {
-            let h = CreateIconFromResourceEx(
-                ICO.as_ptr().add(pos as usize),
-                sz,
-                1,
-                0x0003_0000,
-                want as i32,
-                want as i32,
-                0,
-            );
-            if !h.is_null() {
-                return h;
-            }
-        }
+    let icon = LoadImageW(
+        GetModuleHandleW(null()),
+        1 as *const u16,
+        IMAGE_ICON,
+        i32::from(want),
+        i32::from(want),
+        LR_SHARED,
+    ) as HICON;
+    if !icon.is_null() {
+        return icon;
     }
     LoadIconW(null_mut(), IDI_APPLICATION)
 }

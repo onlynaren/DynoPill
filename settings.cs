@@ -355,6 +355,11 @@ public class DynoPillSettings:Window{
         }
         foreach(string a in args.Skip(2)){var item=a.Split('=');if(item.Length==2&&!values.ContainsKey(item[0]))values[item[0]]=item[1];}
         Title="DynoPill Settings";Width=Math.Min(1060,SystemParameters.WorkArea.Width*.95);Height=Math.Min(786,SystemParameters.WorkArea.Height*.91);
+        using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("app-icon")){
+            base.Icon=System.Windows.Media.Imaging.BitmapFrame.Create(stream,
+                System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        }
         MinWidth=840;MinHeight=500;WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=Paint("#141519");FontFamily=new FontFamily("SF Pro Text, SF Pro, Segoe UI Variable Text, Segoe UI");FontSize=14;
         TextOptions.SetTextFormattingMode(this,TextFormattingMode.Display);
         SourceInitialized+=(o,e)=>{int on=1;DwmSetWindowAttribute(new WindowInteropHelper(this).Handle,20,ref on,4);};

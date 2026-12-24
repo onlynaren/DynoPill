@@ -12,7 +12,7 @@ A lightweight, local dynamic island for Windows. Built in Rust with a pure-black
 2. Download `dynopill.exe` under **Assets**.
 3. Run `dynopill.exe` directly — no installer required.
 
-> Note: This is an unsigned development build. If Windows SmartScreen appears, click **More info → Run anyway** (only if you trust the release).
+> The GitHub executable is an unsigned development build. If Windows blocks it, stop and check for a trusted release.
 
 ## Features
 
