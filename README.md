@@ -1,6 +1,6 @@
 # DynoPill
 
-A lightweight, local dynamic island for Windows. Built in Rust with a pure-black pill aesthetic, smooth tab transitions, and zero cloud dependencies.
+A lightweight, **100% offline** dynamic island for Windows built in Rust. Pure-black collapsible pill with low idle RAM, zero cloud services, and zero telemetry.
 
 <p align="center">
   <img src="assets/github/hero.png" alt="DynoPill hero preview" width="880" />
@@ -12,23 +12,22 @@ A lightweight, local dynamic island for Windows. Built in Rust with a pure-black
 2. Download `dynopill.exe` under **Assets**.
 3. Run `dynopill.exe` directly — no installer required.
 
-> The GitHub executable is an unsigned development build. If Windows blocks it, stop and check for a trusted release.
+> Note: Unsigned build. If Windows SmartScreen appears, click **More info → Run anyway** only if you trust the release.
 
 ## Features
 
-- **Collapsed Clock Pill** — minimal always-on-top pill that expands smoothly on hover and collapses cleanly when you move away. Shows live pop notifications for charger connect/remove, low battery (`40%`), full battery (`100%`), Bluetooth device connect/disconnect, and completed document conversions.
-- **Home** — clock & date card, Now Playing media controls, Volume & Brightness sliders, and connected Bluetooth devices (filtered to currently connected devices).
-- **Clipboard & Shelf** — two-column view with local clipboard history (`COPIED`, including text and images/screenshots, on by default with a 2-day lifetime) and a drag-and-drop file shelf (`SHELF`) with large icons. Press `Space` while hovering an image entry for Quick Look preview.
-- **Documents Converter** — 100% local offline conversions directly inside the island: **Word → PDF**, **PDF → Word**, and **PDF → `.md`**, saving next to the original file with a completion pop notification.
-- **Timer** — quick presets (`5 min`, `15 min`, `25 min`), custom duration picker, and stopwatch.
-- **System Controls** — live Memory, Storage, Battery, and Network speed readout.
-- **Drag-Near-Notch** — dragging a file from Explorer toward the pill reveals **Clipboard / Shelf** and **Doc Converter** drop zones without false triggers from ordinary left-click drags.
-- **Click-Through Mode** — press `Ctrl + Space` to disable hover and click straight through the notch; press `Ctrl + Space` again to re-enable.
-- **Embedded Settings** — native Windows `.NET Framework` settings window (`Ctrl + Alt + ,` or tray menu) saved locally to `%LOCALAPPDATA%\DynoPill\`.
-- **Privacy First** — works offline. Press `Ctrl + Alt + P` (or use the tray menu) to pause tracking and clear in-memory shelf/clipboard items.
+- **Collapsed Pill & System Alerts** — expands smoothly on hover with spring-tuned pop notifications for **Caps Lock**, **Mute / Unmute**, **Volume**, **Brightness**, **Wi-Fi On / Off**, **Airplane Mode**, **Charger connect/remove**, **Battery 40% / 100%**, **Bluetooth**, and **Word / PDF / Markdown ready**. Displays a live countdown ring while a timer runs and pulsing monochrome bars while media plays.
+- **Home** — compact clock & date card, Now Playing controls with artwork, Volume (**click `Output` to cycle speakers ↔ Bluetooth earbuds**), Brightness (direct Rust WMI — no `.NET`), and Bluetooth (connected + paired devices via native SetupAPI with circular Refresh & Bluetooth Settings buttons).
+- **Clipboard & Shelf** — two-column view with translucent count badges, highlighted newest copy, rounded `24×24` screenshot thumbnails cached under `%LOCALAPPDATA%\DynoPill\cache\` (low RAM, auto-cleaned on startup), drag-and-drop **Shelf**, and a **macOS Spotlight** search bar with embedded `×` clear button and vector Undo arrow. Press `Space` while hovering an image for Quick Look preview.
+- **Documents Converter** — offline **Word → PDF**, **PDF → Word**, and **PDF → `.md`** saved next to the original file, with a compact inline `RECENT` chip strip and LibreOffice fallback. Word COM automation runs in a short-lived `--word` child process so `.NET` never stays resident in memory.
+- **Timer** — compact `222 px` layout (idle and active) with optional name input, `5 / 15 / 25 min` presets, custom stepper, macOS amber-glass `Start` button, stopwatch, and glowing countdown ring.
+- **System Controls** — compact `2×2` dashboard showing **Memory** (click for top apps), **Storage (`C:`)**, **Battery**, and **Network** speed with live sparkline.
+- **Drag-Near-Notch** — dragging a file from Explorer near the pill reveals **Clipboard / Shelf** (with live count badge) and **Doc Converter** drop zones without false triggers from ordinary clicks.
+- **Low-RAM Native Architecture** — main `dynopill.exe` never loads the `.NET` CLR. Brightness uses direct Rust WMI, Bluetooth uses native SetupAPI, Settings runs in a separate `--settings` child process that exits when closed, and Word conversions run in a short-lived `--word` child process.
+- **Click-Through & Privacy** — press `Ctrl + Space` to toggle hover/click-through behind the notch. Press `Ctrl + Alt + P` (or use the tray menu) to pause tracking and clear in-memory items.
 
 <p align="center">
-  <img src="assets/github/showcase.png" alt="DynoPill tabs showcase" width="920" />
+  <img src="assets/github/showcase.png" alt="DynoPill v0.2.4 tabs showcase" width="920" />
 </p>
 
 ## Shortcuts
@@ -47,41 +46,42 @@ Requires Windows x64 and Rust (`cargo`).
 
 ```powershell
 cargo build --release --locked
-cargo test --release --locked
+cargo test --release --locked -- --test-threads=1
 ```
 
-The compiled binary is written to `target\release\dynopill.exe`.
+Compiled binary: `target\release\dynopill.exe`.
 
 ## Project Layout
 
 ```text
 src/
-  main.rs          App entry, window setup, tray & embedded icon
-  dashboard.rs     Expanded island UI, tab slider, rendering
-  status_pill.rs   Collapsed pill & pop notification animations
-  docs.rs          Local Word/PDF/Markdown conversion pipeline
-  history.rs       Local clipboard history (text & images)
-  sysctrl.rs       Volume, brightness, battery, network, Bluetooth
-  settings.rs      Settings persistence & embedded settings bridge
-  desktop.rs       Windows media/desktop helpers
-  layered.rs       Layered window & smooth rounded corners
+  main.rs          App entry, CLI helpers (--settings, --word), tray & pill rendering
+  dashboard.rs     Expanded island UI, tab slider, Spotlight search, Timer & System tabs
+  home.rs          Home tab cards, Audio Output Switcher, Bluetooth controls
+  status_pill.rs   Collapsed system pop pills (Caps Lock, Mute, Wi-Fi, Airplane, Volume)
+  docs.rs          Local Word/PDF/Markdown pipeline (--word child + LibreOffice fallback)
+  history.rs       Clipboard history, disk-cached screenshots & 24×24 thumbnails
+  sysctrl.rs       Core Audio, Audio Output Switcher, native WMI brightness & SetupAPI BT
+  settings.rs      Settings persistence, --settings / --word child process launchers
+  desktop.rs       Windows media sessions & screen helpers
+  layered.rs       Antialiased layered window rounding
   incoming.rs      Drag-near-notch file detection
-  home.rs          Home tab layout helpers
   notch.rs         Notch geometry helpers
-  tools.rs         Shared UI/utility helpers
+  tools.rs         Timer, stopwatch & utility helpers
 assets/
-  logo.png         App logo (1024x1024)
-  dynopill.ico   Embedded multi-size Windows icon
-  github/          README showcase images (metadata stripped)
-settings.cs        Embedded .NET settings window
-build.rs           Build script
+  dynopill.ico     Embedded multi-size Windows icon
+  github/          Metadata-free README showcase images
+settings.cs        Embedded .NET WPF Settings window (runs in --settings child process)
+windows-services.cs Word COM helper (runs in --word child process)
+build.rs           Compiles settings helper DLL & Windows icon resource
 ```
 
 ## Notes
 
-- Unsigned development build — test with disposable documents.
-- No telemetry, no updater, and no cloud services.
+- Works 100% offline — no telemetry, no updater, no cloud accounts.
+- Settings and cache live locally under `%LOCALAPPDATA%\DynoPill\`.
+- Unsigned release build — test with disposable documents.
 
 ## License
 
-[MIT](LICENSE) — free to use, modify, and share with credit to `@onlynaren`.
+[Custom MIT License](LICENSE) — free to use, modify, and redistribute with clear credit to **`@onlynaren`**.

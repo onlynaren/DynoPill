@@ -341,7 +341,7 @@ unsafe fn layout(h: HWND, clock: bool) {
         let base_w = notch_width();
         if let Some((alert, size_f, _, _)) = notch_alert_state() {
             let (target_w, target_h) = if document_alert(&alert.to_lowercase()) {
-                (352.0, 48.0)
+                (440.0, 52.0)
             } else if STATUS_PILL.get().is_some() {
                 (284.0, 42.0)
             } else {
@@ -683,7 +683,7 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
                     let (title, filename) = alert.split_once(" · ").unwrap_or((&alert, ""));
 
                     let draw_label = |label: &str, size, weight, color, mut bounds, flags| {
-                        let font = sysctrl::notch_text_font(dpi, size, weight);
+                        let font = sysctrl::menu_text_font(dpi, size, weight, &wide(sysctrl::ui_font_name()));
                         let old = SelectObject(dc, font);
                         SetTextColor(dc, scale_col(color));
                         DrawTextW(dc, wide(label).as_mut_ptr(), -1, &mut bounds, flags | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -696,10 +696,10 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
                         left: rect.right - s(49), right: rect.right - s(12), top: cy - s(9), bottom: cy + s(9),
                     }, DT_CENTER);
                     draw_label(title, 13, 600, 0xFFFFFF, RECT {
-                        left: s(40), right: rect.right - s(56), top: cy - s(17), bottom: cy + s(1),
+                        left: s(44), right: rect.right - s(60), top: cy - s(16), bottom: cy,
                     }, DT_LEFT);
                     draw_label(filename, 10, 400, 0xBEB8B4, RECT {
-                        left: s(40), right: rect.right - s(56), top: cy + s(1), bottom: cy + s(16),
+                        left: s(44), right: rect.right - s(60), top: cy, bottom: cy + s(16),
                     }, DT_LEFT);
                 } else if is_full_bat || is_low_bat {
                     // Clean vector battery pill icon (matches header battery, never wrong font glyph)

@@ -922,15 +922,14 @@ pub unsafe fn click_embedded(h: HWND, x: i32, y: i32) {
         }
         return;
     }
-    if (204..=228).contains(&y) && (540..=594).contains(&x) {
+    if (210..=240).contains(&y) && (568..=596).contains(&x) {
         RECENT.with_borrow_mut(Vec::clear);
         STATUS_MSG.set(default_status());
-        dashboard::toast("Recent cleared");
         InvalidateRect(h, null(), 0);
         return;
     }
-    if (228..=298).contains(&y) && (26..=594).contains(&x) {
-        let idx = ((x - 26) / 94).max(0) as usize;
+    if (210..=240).contains(&y) && (86..=562).contains(&x) {
+        let idx = ((x - 86) / 118).max(0) as usize;
         if let Some(path) = RECENT.with_borrow(|list| list.get(idx).cloned()) {
             if path.is_file() {
                 open(&path.to_string_lossy());
@@ -1039,65 +1038,49 @@ pub unsafe fn draw_embedded(h: HWND, dc: HDC, aa: Option<&sysctrl::AaCanvas>) {
     let mut sw = wide(&status);
     DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // RECENT dark black glass tray with LARGE ICON VIEW tiles
+    // Compact inline RECENT chip strip (1:1 mockup hierarchy)
     SelectObject(dc, f_label);
-    SetTextColor(dc, bgr(185, 185, 185));
-    let mut rl = RECT { left: px(28), right: px(200), top: px(205), bottom: px(225) };
+    SetTextColor(dc, bgr(148, 148, 158));
+    let mut rl = RECT { left: px(26), right: px(82), top: px(212), bottom: px(236) };
     let mut lw = wide("RECENT");
     DrawTextW(dc, lw.as_mut_ptr(), -1, &mut rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    // Clear pill
+    // Borderless circular glass trash icon
     if let Some(a) = aa.as_ref() {
-        a.fill_round_rect(pxf(540.0), pxf(205.0), pxf(54.0), pxf(20.0), pxf(10.0), if hot == 3 { argb(255, 48, 48, 56) } else { argb(255, 30, 30, 36) });
+        a.fill_round_rect(pxf(570.0), pxf(212.0), pxf(24.0), pxf(24.0), pxf(12.0),
+            if hot == 3 { argb(40, 255, 255, 255) } else { argb(18, 255, 255, 255) });
     }
-    SelectObject(dc, f_sub);
-    SetTextColor(dc, bgr(216, 216, 226));
-    let mut rc = RECT { left: px(540), right: px(594), top: px(205), bottom: px(225) };
-    let mut cw = wide("Clear");
-    DrawTextW(dc, cw.as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(dc, f_icon_sm);
+    SetTextColor(dc, bgr(206, 206, 214));
+    let mut rc = RECT { left: px(570), right: px(594), top: px(212), bottom: px(236) };
+    DrawTextW(dc, wide("\u{E74D}").as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     RECENT.with_borrow(|list| {
         if list.is_empty() {
-            SelectObject(dc, f_icon_sm);
-            SetTextColor(dc, bgr(185, 185, 185));
-            let mut ri = RECT { left: px(160), right: px(200), top: px(244), bottom: px(284) };
-            let mut iw = wide("\u{E8A5}");
-            DrawTextW(dc, iw.as_mut_ptr(), -1, &mut ri, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             SelectObject(dc, f_sub);
-            SetTextColor(dc, bgr(185, 185, 185));
-            let mut re = RECT { left: px(208), right: px(520), top: px(244), bottom: px(284) };
-            let mut ew = wide("Converted outputs will appear here");
+            SetTextColor(dc, bgr(132, 132, 142));
+            let mut re = RECT { left: px(88), right: px(520), top: px(212), bottom: px(236) };
+            let mut ew = wide("Converted outputs appear here");
             DrawTextW(dc, ew.as_mut_ptr(), -1, &mut re, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             return;
         }
-        // Real Windows shell file icons (44×44) with monochrome badge fallback
-        for (i, path) in list.iter().take(6).enumerate() {
-            let x0 = 26 + i as i32 * 94;
-            let cx = x0 as f32 + 44.0;
-            if !crate::sysctrl::draw_shell_icon(dc, path, px((cx - 14.0) as i32), px(231), px(28)) {
-                let ext = ext_lower(path);
-                let badge = match ext.as_str() {
-                    "pdf" => "PDF",
-                    "md" => "MD",
-                    _ => "DOCX",
-                };
-                let (bg, fg) = (argb(255, 34, 34, 34), bgr(232, 232, 232));
-                if let Some(a) = aa.as_ref() {
-                    a.fill_glass_rect(pxf(cx - 24.0), pxf(229.0), pxf(48.0), pxf(32.0), pxf(13.0), bg, argb(24, 255, 255, 255), Some(argb(28, 255, 255, 255)));
-                }
-                SelectObject(dc, f_badge);
-                SetTextColor(dc, fg);
-                let mut rx = RECT { left: px((cx - 24.0) as i32), right: px((cx + 24.0) as i32), top: px(229), bottom: px(261) };
-                let mut xw = wide(badge);
-                DrawTextW(dc, xw.as_mut_ptr(), -1, &mut rx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        for (i, path) in list.iter().take(4).enumerate() {
+            let x0 = 86 + i as i32 * 118;
+            if let Some(a) = aa.as_ref() {
+                a.fill_round_rect(pxf(x0 as f32), pxf(212.0), pxf(110.0), pxf(24.0), pxf(8.0), argb(22, 255, 255, 255));
             }
-
+            if !crate::sysctrl::draw_shell_icon(dc, path, px(x0 + 6), px(216), px(16)) {
+                SelectObject(dc, f_icon_sm);
+                SetTextColor(dc, bgr(200, 200, 210));
+                let mut ri = RECT { left: px(x0 + 4), right: px(x0 + 22), top: px(212), bottom: px(236) };
+                DrawTextW(dc, wide("\u{E8A5}").as_mut_ptr(), -1, &mut ri, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
             let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
             SelectObject(dc, f_sub);
-            SetTextColor(dc, bgr(212, 212, 222));
-            let mut rn = RECT { left: px(x0), right: px(x0 + 88), top: px(266), bottom: px(282) };
+            SetTextColor(dc, bgr(224, 224, 232));
+            let mut rn = RECT { left: px(x0 + 24), right: px(x0 + 104), top: px(212), bottom: px(236) };
             let mut nw = wide(fname);
-            DrawTextW(dc, nw.as_mut_ptr(), -1, &mut rn, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            DrawTextW(dc, nw.as_mut_ptr(), -1, &mut rn, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
     });
 

@@ -2,7 +2,7 @@ use super::*;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 pub const PANEL_W: i32 = 620;
-pub fn panel_height()->i32 {match TAB.get(){Tab::Home=>200,Tab::Clipboard if IMAGE_PREVIEW.with_borrow(Option::is_some)=>388,Tab::Clipboard=>288,Tab::Timer=>350,Tab::Docs=>296,_=>316}}
+pub fn panel_height()->i32 {match TAB.get(){Tab::Home=>200,Tab::Clipboard if IMAGE_PREVIEW.with_borrow(Option::is_some)=>388,Tab::Clipboard=>288,Tab::Timer=>222,Tab::Docs=>254,Tab::System if MEMORY_OPEN.get()=>316,_=>222}}
 pub fn panel_dpi(base:i32,width:i32)->i32{
     let menu_width = settings::number("menu_width", 100, 85, 125);
     (base * 570 * menu_width / (PANEL_W * 100)).min((width - 16) * 96 / PANEL_W).max(1)
@@ -96,6 +96,7 @@ pub unsafe fn close_memory_view() -> bool {
     }
     MEMORY_ROWS.set(None);
     MEMORY_SCAN.set(None);
+    layout(PANEL.get(), false);
     InvalidateRect(PANEL.get(), null(), 0);
     true
 }
@@ -393,9 +394,8 @@ pub unsafe fn dismiss_expired_preview() {
     }
 }
 
-pub fn toast(msg: &str) {
-    if !settings::yes("alerts"){return}
-    TOAST.set(Some((msg.to_string(), std::time::Instant::now())));
+pub fn toast(_msg: &str) {
+    // In-dashboard toast pills disabled globally per user preference.
 }
 
 fn current_toast() -> Option<String> {
@@ -789,8 +789,9 @@ pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
                 if (26..=62).contains(&x) && (68..=98).contains(&y) {
                     close_memory_view();
                 }
-            } else if (14..=304).contains(&x) && (60..=174).contains(&y) {
+            } else if (14..=304).contains(&x) && (58..=130).contains(&y) {
                 MEMORY_OPEN.set(true);
+                layout(h, false);
                 request_memory_scan();
                 SetForegroundWindow(h);
                 SetFocus(h);
@@ -802,15 +803,15 @@ pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
     }
 }
 
-const TIMER_FOOTER_TOP: i32 = 248;
-const TIMER_FOOTER_BOTTOM: i32 = 280;
-const TIMER_CUSTOM_TOP: i32 = 218;
-const TIMER_CUSTOM_BOTTOM: i32 = 258;
-const TIMER_STEPPER: (i32, i32) = (106, 228);
-const TIMER_CUSTOM: (i32, i32) = (248, 370);
+const TIMER_FOOTER_TOP: i32 = 152;
+const TIMER_FOOTER_BOTTOM: i32 = 182;
+const TIMER_CUSTOM_TOP: i32 = 156;
+const TIMER_CUSTOM_BOTTOM: i32 = 192;
+const TIMER_STEPPER: (i32, i32) = (40, 176);
+const TIMER_CUSTOM: (i32, i32) = (340, 448);
 const MAX_CUSTOM_MINUTES: u64 = 1440;
-const TIMER_LABEL_TOP: i32 = 286;
-const TIMER_LABEL_BOTTOM: i32 = 314;
+const TIMER_LABEL_TOP: i32 = 70;
+const TIMER_LABEL_BOTTOM: i32 = 98;
 
 fn parse_custom_minutes(text: &str) -> Option<u64> {
     text.parse().ok().filter(|minutes| (1..=MAX_CUSTOM_MINUTES).contains(minutes))
@@ -884,6 +885,7 @@ unsafe fn start_custom_timer(h: HWND) {
     CUSTOM_ENTRY.set(None);
     if start_named_timer(&format!("/{minutes} Custom")) {
         SetTimer(CLOCK.get(), 3, 1000, None);
+        layout(h, false);
         toast(&format!("{minutes} minute timer started"));
     } else {
         toast("Timer limit reached");
@@ -954,23 +956,23 @@ pub unsafe fn custom_timer_char(h: HWND, key: usize) {
 
 fn stopwatch_buttons(timer_active: bool, has_elapsed: bool) -> ((i32, i32), Option<(i32, i32)>) {
     match (timer_active, has_elapsed) {
-        (true, true) => ((486, 600), Some((448, 480))),
-        (true, false) => ((486, 600), None),
-        (false, true) => ((390, 476), Some((480, 512))),
-        (false, false) => ((390, 512), None),
+        (true, true) => ((458, 576), Some((422, 452))),
+        (true, false) => ((458, 576), None),
+        (false, true) => ((460, 544), Some((548, 580))),
+        (false, false) => ((460, 580), None),
     }
 }
 
 unsafe fn click_timer(h: HWND, x: i32, y: i32) {
     EDIT_TIMER_LABEL.set(false);
-    if (106..=512).contains(&x) && (TIMER_LABEL_TOP..=TIMER_LABEL_BOTTOM).contains(&y) {
+    let timer_active = timer_status().is_some();
+    if !timer_active && (40..=580).contains(&x) && (TIMER_LABEL_TOP..=TIMER_LABEL_BOTTOM).contains(&y) {
         EDIT_TIMER_LABEL.set(true);
         SetForegroundWindow(h);
         SetFocus(h);
         InvalidateRect(h, null(), 0);
         return;
     }
-    let timer_active = timer_status().is_some();
     let (watch_top, watch_bottom) = if timer_active {
         (TIMER_FOOTER_TOP, TIMER_FOOTER_BOTTOM)
     } else {
@@ -986,30 +988,31 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
             stopwatch_toggle(true);
             return;
         }
-        if (264..=350).contains(&x)&&timer_active{
+        if (264..=350).contains(&x)&&false{
             start_custom_timer(h);
             return
         }
     }
     if timer_active {
-        // Circular Pause/Resume (cx=412,cy=160,r=28), Cancel (cx=472,cy=160,r=24), +5m pill (504..564,138..182)
-        if (130..=190).contains(&y) {
-            if (384..=440).contains(&x) {
+        // Circular Pause/Resume (cx=236,cy=106,r=22), Cancel (cx=290,cy=106,r=20), +5m pill (322..382,86..126)
+        if (82..=130).contains(&y) {
+            if (214..=258).contains(&x) {
                 timer_toggle_first();
-            } else if (448..=496).contains(&x) {
+            } else if (270..=310).contains(&x) {
                 timer_cancel_first();
+                layout(h, false);
                 toast("Timer cancelled");
-            } else if (504..=564).contains(&x) {
+            } else if (322..=382).contains(&x) {
                 timer_add_minutes(5);
                 toast("+5 minutes added");
             }
             InvalidateRect(h, null(), 0);
         } else if (TIMER_FOOTER_TOP..=TIMER_FOOTER_BOTTOM).contains(&y) {
-            let q = if (28..=94).contains(&x) {
+            let q = if (214..=274).contains(&x) {
                 Some("/5 Break")
-            } else if (102..=174).contains(&x) {
+            } else if (282..=344).contains(&x) {
                 Some("/15 Focus")
-            } else if (182..=254).contains(&x) {
+            } else if (352..=414).contains(&x) {
                 Some("/25 Pomodoro")
             } else {
                 None
@@ -1024,12 +1027,12 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
         }
         return;
     }
-    if (162..=202).contains(&y) {
-        let q = if (106..=228).contains(&x) {
+    if (110..=146).contains(&y) {
+        let q = if (40..=210).contains(&x) {
             Some("/5 Break")
-        } else if (248..=370).contains(&x) {
+        } else if (225..=395).contains(&x) {
             Some("/15 Focus")
-        } else if (390..=512).contains(&x) {
+        } else if (410..=580).contains(&x) {
             Some("/25 Pomodoro")
         } else {
             None
@@ -1039,6 +1042,7 @@ unsafe fn click_timer(h: HWND, x: i32, y: i32) {
         {
             CUSTOM_ENTRY.set(None);
             SetTimer(CLOCK.get(), 3, 1000, None);
+            layout(h, false);
             toast("Timer started");
         }
         InvalidateRect(h, null(), 0);
@@ -1500,12 +1504,16 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 )
             });
 
-            glass(14, 60, 304, 224, 11.0);
+            glass(14, 60, 304, 224, 14.0);
             SelectObject(dc, f_card_title);
-            SetTextColor(dc, bgr(185, 185, 185));
-            let mut r_cl = RECT { left: px(28), right: px(122), top: px(70), bottom: px(92) };
-            let mut clw = wide(&format!("COPIED  ·  {clip_total}"));
-            DrawTextW(dc, clw.as_mut_ptr(), -1, &mut r_cl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SetTextColor(dc, bgr(170, 170, 178));
+            let mut r_cl = RECT { left: px(28), right: px(82), top: px(70), bottom: px(90) };
+            DrawTextW(dc, wide("COPIED").as_mut_ptr(), -1, &mut r_cl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            rrect(80, 72, 102, 88, 8.0, argb(24, 255, 255, 255), None);
+            SelectObject(dc, f_sub_sm);
+            SetTextColor(dc, bgr(220, 220, 228));
+            let mut r_cn = RECT { left: px(80), right: px(102), top: px(72), bottom: px(88) };
+            DrawTextW(dc, wide(&clip_total.to_string()).as_mut_ptr(), -1, &mut r_cn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             let cap_on = CAPTURE.get();
             let pause = capture_pause_seconds();
@@ -1537,12 +1545,18 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             let mut ccw = wide("\u{E74D}");
             DrawTextW(dc, ccw.as_mut_ptr(), -1, &mut r_cc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-            glass(316, 60, 606, 224, 11.0);
+            glass(316, 60, 606, 224, 14.0);
             SelectObject(dc, f_card_title);
-            SetTextColor(dc, bgr(185, 185, 185));
-            let mut r_sl = RECT { left: px(330), right: px(530), top: px(70), bottom: px(92) };
-            let mut slw = wide(&format!("SHELF  ·  {shelf_total}"));
-            DrawTextW(dc, slw.as_mut_ptr(), -1, &mut r_sl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SetTextColor(dc, bgr(170, 170, 178));
+            let mut r_sl = RECT { left: px(330), right: px(378), top: px(70), bottom: px(90) };
+            DrawTextW(dc, wide("SHELF").as_mut_ptr(), -1, &mut r_sl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            rrect(376, 72, 398, 88, 8.0, argb(24, 255, 255, 255), None);
+            SelectObject(dc, f_sub_sm);
+            SetTextColor(dc, bgr(220, 220, 228));
+            let mut r_sn = RECT { left: px(376), right: px(398), top: px(72), bottom: px(88) };
+            DrawTextW(dc, wide(&shelf_total.to_string()).as_mut_ptr(), -1, &mut r_sn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            let mut r_sl = RECT { left: px(410), right: px(560), top: px(70), bottom: px(90) };
+            SetTextColor(dc, bgr(132, 132, 142));
 
             r_sl.right=px(534); SelectObject(dc,f_sub_sm); DrawTextW(dc,wide("Drag to share").as_mut_ptr(),-1,&mut r_sl,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
             rrect(572, 68, 596, 92, 12.0, argb(18, 255, 255, 255), None);
@@ -1576,7 +1590,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 } else {
                     for (i, item) in clips.iter().enumerate() {
                         let y0 = 96 + i as i32 * 32;
-                        rrect(26, y0, 294, y0 + 26, 10.0, if hot_cr == (0, i) { c_inner_hot } else { c_inner }, Some(0x21ffffff));
+                        let is_newest = i == 0 && c_skip == 0;
+                        let is_hot = hot_cr == (0, i);
+                        let row_bg = if is_hot || is_newest { c_inner_hot } else { c_inner };
+                        let row_rim = if is_hot { Some(0x44ffffff) } else if is_newest { Some(0x28ffffff) } else { Some(0x14ffffff) };
+                        rrect(26, y0, 294, y0 + 26, 10.0, row_bg, row_rim);
                         SelectObject(dc, f_sub_sm);
                         SetTextColor(dc, bgr(238, 238, 244));
                         let mut r = RECT { left: px(50), right: px(235), top: px(y0), bottom: px(y0 + 26) };
@@ -1611,10 +1629,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                             let mut icon=RECT{left:px(28),right:px(49),..r};
                             DrawTextW(dc,wide(glyph).as_mut_ptr(),-1,&mut icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
                         }
-                        SelectObject(dc,f_sub);SetTextColor(dc,0xf4eeee);
+                        SelectObject(dc,f_sub);
+                        SetTextColor(dc, if i == 0 && c_skip == 0 { 0xffffff } else { 0xd8d8e0 });
                         let mut tw=wide(&title);
                         DrawTextW(dc, tw.as_mut_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-                        SetTextColor(dc, bgr(185, 185, 185));
+                        SetTextColor(dc, bgr(142, 142, 152));
                         let mut rx = RECT { left: px(236), right: px(292), top: px(y0), bottom: px(y0 + 26) };
                         let mut xw = if hot_cr==(0,i){rx.left=px(272);wide("×")}
                             else if item.pin {wide("Pinned")}
@@ -1642,7 +1661,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                         let ty = 96 + row * 62;
                         if let Some(item) = files.get(i) {
                             let is_hot = hot_cr == (1, i);
-                            rrect(tx, ty, tx + 82, ty + 55, 12.0, if is_hot { c_inner_hot } else { c_inner }, Some(if is_hot{0x55ffffff}else{0x21ffffff}));
+                            rrect(tx, ty, tx + 82, ty + 55, 12.0, c_inner_hot, Some(if is_hot{0x66ffffff}else{0x2effffff}));
 
                             if let Content::Path(p) = &*item.value {
                                 let full = history::path(p);
@@ -1677,12 +1696,12 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                             let mut nw = wide(&item.value.title());
                             DrawTextW(dc, nw.as_mut_ptr(), -1, &mut rn, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                         } else if !filtering {
-                            // Subtle empty drop slot (1:1 mockup_03 style)
+                            // Subtle low-contrast empty drop slot so filled files pop clearly
                             if let Some(a) = aa.as_ref() {
-                                a.stroke_round_rect(pxf(tx as f32), pxf(ty as f32), pxf(82.0), pxf(55.0), pxf(12.0), 1.0, argb(34, 255, 255, 255));
+                                a.stroke_round_rect(pxf(tx as f32), pxf(ty as f32), pxf(82.0), pxf(55.0), pxf(12.0), 1.0, argb(18, 255, 255, 255));
                             }
                             SelectObject(dc, f_hero);
-                            SetTextColor(dc, bgr(72, 72, 78));
+                            SetTextColor(dc, bgr(52, 52, 58));
                             let mut rp = RECT { left: px(tx), right: px(tx + 82), top: px(ty), bottom: px(ty + 55) };
                             let mut pw = wide("+");
                             DrawTextW(dc, pw.as_mut_ptr(), -1, &mut rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -1805,17 +1824,20 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
         }
         Tab::Timer => {
             let timer = timer_status();
-            glass(20,60,600,if timer.is_some(){232}else{272},16.0);
-            rrect(106,TIMER_LABEL_TOP,512,TIMER_LABEL_BOTTOM,9.0,c_inner,
-                EDIT_TIMER_LABEL.get().then_some(c_active_ring));
-            SelectObject(dc,f_sub);
-            let mut label = TIMER_LABEL.with_borrow(|label| String::from_utf16_lossy(label));
-            let placeholder = label.is_empty() && !EDIT_TIMER_LABEL.get();
-            SetTextColor(dc,if placeholder {bgr(173,173,183)} else {bgr(245,245,248)});
-            if placeholder {label.push_str("Timer name (optional)");}
-            if EDIT_TIMER_LABEL.get() {label.push('│');}
-            let mut name_bounds = RECT{left:px(118),right:px(500),top:px(TIMER_LABEL_TOP),bottom:px(TIMER_LABEL_BOTTOM)};
-            DrawTextW(dc,wide(&label).as_mut_ptr(),-1,&mut name_bounds,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            glass(20,56,600,208,16.0);
+            let label = TIMER_LABEL.with_borrow(|label| String::from_utf16_lossy(label));
+            if timer.is_none() {
+                rrect(40,TIMER_LABEL_TOP,580,TIMER_LABEL_BOTTOM,14.0,c_inner,
+                    EDIT_TIMER_LABEL.get().then_some(c_active_ring));
+                SelectObject(dc,f_sub);
+                let placeholder = label.is_empty() && !EDIT_TIMER_LABEL.get();
+                let mut shown = label.clone();
+                SetTextColor(dc,if placeholder {bgr(173,173,183)} else {bgr(245,245,248)});
+                if placeholder {shown.push_str("Timer name (optional)");}
+                if EDIT_TIMER_LABEL.get() {shown.push('│');}
+                let mut name_bounds = RECT{left:px(54),right:px(566),top:px(TIMER_LABEL_TOP),bottom:px(TIMER_LABEL_BOTTOM)};
+                DrawTextW(dc,wide(&shown).as_mut_ptr(),-1,&mut name_bounds,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+            }
             let (top,bottom)=if timer.is_some(){(TIMER_FOOTER_TOP,TIMER_FOOTER_BOTTOM)}else{(TIMER_CUSTOM_TOP,TIMER_CUSTOM_BOTTOM)};
             let icon_label = |mut bounds: RECT, icon: &str, label: &str, font: HFONT, icon_color: u32| {
                 const FLAGS: u32 = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
@@ -1861,99 +1883,82 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             };
             button(left,right,watch_icon,watch_text);
             if let Some((left,right))=reset{button(left,right,"\u{E72C}","");}
-            if timer.is_some(){button(264,350,"\u{E768}",&format!("{} min",CUSTOM_MINS.get()));}
             if let Some((label, left_str, running)) = timer {
                 let ring_col = if running { argb(255, 255, 181, 78) } else { argb(255, 156, 156, 164) };
                 let sweep=(360.0*countdown_fraction()).clamp(0.5,359.5);
                 if let Some(a) = aa.as_ref() {
-                    let center = (pxf(128.0), pxf(160.0));
-                    let radius = pxf(58.0);
+                    let center = (pxf(104.0), pxf(132.0));
+                    let radius = pxf(50.0);
                     let progress = (-90.0, sweep);
-                    a.stroke_round_arc(center, radius, (0.0, 359.5), pxf(6.0), argb(255, 49, 44, 39));
+                    a.stroke_round_arc(center, radius, (0.0, 359.5), pxf(5.0), argb(255, 49, 44, 39));
                     if running {
-                        for (width, opacity) in [(29.0, 3), (24.0, 4), (20.0, 6), (16.0, 9), (12.0, 15), (9.0, 22)] {
+                        for (width, opacity) in [(22.0, 3), (17.0, 5), (12.0, 10), (8.0, 18)] {
                             a.stroke_round_arc(center, radius, progress, pxf(width), argb(opacity, 255, 145, 45));
                         }
                     }
-                    a.stroke_round_arc(center, radius, progress, pxf(6.0), ring_col);
-                    for (radius, opacity) in [(35.0, 4), (32.0, 7), (29.5, 12)] {
-                        a.fill_circle(pxf(412.0), pxf(160.0), pxf(radius), argb(opacity, 255, 145, 45));
+                    a.stroke_round_arc(center, radius, progress, pxf(5.0), ring_col);
+                    for (radius, opacity) in [(29.0, 5), (25.5, 10)] {
+                        a.fill_circle(pxf(236.0), pxf(106.0), pxf(radius), argb(opacity, 255, 145, 45));
                     }
-                    a.fill_glass_rect(pxf(384.0), pxf(132.0), pxf(56.0), pxf(56.0), pxf(28.0),
+                    a.fill_glass_rect(pxf(214.0), pxf(84.0), pxf(44.0), pxf(44.0), pxf(22.0),
                         argb(255, 66, 45, 28), argb(255, 42, 30, 22), Some(argb(100, 255, 169, 82)));
-                    a.fill_glass_rect(pxf(450.0), pxf(138.0), pxf(44.0), pxf(44.0), pxf(22.0),
+                    a.fill_glass_rect(pxf(270.0), pxf(86.0), pxf(40.0), pxf(40.0), pxf(20.0),
                         argb(255, 40, 40, 43), argb(255, 31, 31, 34), Some(argb(28, 255, 255, 255)));
                 }
 
                 // Centered time & label inside ring
                 SelectObject(dc, f_hero);
                 SetTextColor(dc, bgr(255, 255, 255));
-                let mut rt = RECT { left: px(64), right: px(192), top: px(136), bottom: px(168) };
+                let mut rt = RECT { left: px(48), right: px(160), top: px(110), bottom: px(138) };
                 let mut tw = wide(&left_str);
                 DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_sub_sm);
                 SetTextColor(dc, bgr(165, 165, 174));
-                let mut rs = RECT { left: px(72), right: px(184), top: px(166), bottom: px(188) };
+                let mut rs = RECT { left: px(54), right: px(154), top: px(138), bottom: px(158) };
                 let mut sw = wide(if label.is_empty() { if running { "Focus" } else { "Paused" } } else { &label });
                 DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
                 // Pause/Resume glyph
                 SelectObject(dc, f_icon_sm);
                 SetTextColor(dc, timer_action);
-                let mut rp = RECT { left: px(384), right: px(440), top: px(132), bottom: px(188) };
+                let mut rp = RECT { left: px(214), right: px(258), top: px(84), bottom: px(128) };
                 let mut pw = wide(if running { "\u{E769}" } else { "\u{E768}" });
                 DrawTextW(dc, pw.as_mut_ptr(), -1, &mut rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 // Cancel glyph
                 SetTextColor(dc, bgr(220, 220, 228));
-                let mut rx = RECT { left: px(450), right: px(494), top: px(138), bottom: px(182) };
+                let mut rx = RECT { left: px(270), right: px(310), top: px(86), bottom: px(126) };
                 let mut xw = wide("\u{E711}");
                 DrawTextW(dc, xw.as_mut_ptr(), -1, &mut rx, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 // +5m pill
-                rrect(504, 138, 564, 182, 22.0, argb(255, 42, 34, 27), Some(argb(65, 255, 169, 82)));
+                rrect(322, 86, 382, 126, 20.0, argb(255, 42, 34, 27), Some(argb(65, 255, 169, 82)));
                 SelectObject(dc, f_body);
                 SetTextColor(dc, timer_action);
-                let mut r5 = RECT { left: px(504), right: px(564), top: px(138), bottom: px(182) };
+                let mut r5 = RECT { left: px(322), right: px(382), top: px(86), bottom: px(126) };
                 let mut w5 = wide("+5m");
                 DrawTextW(dc, w5.as_mut_ptr(), -1, &mut r5, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-                // Bottom quick-start pills
-                for (l, r_x, txt) in [(28, 94, "5 min"), (102, 174, "15 min"), (182, 254, "25 min")] {
-                    rrect(l, TIMER_FOOTER_TOP, r_x, TIMER_FOOTER_BOTTOM, 16.0, c_inner, Some(argb(24, 255, 255, 255)));
-                    SelectObject(dc, f_sub);
+                // Quick-start pills tucked cleanly inside the card
+                for (l, r_x, txt) in [(214, 274, "5 min"), (282, 344, "15 min"), (352, 414, "25 min")] {
+                    rrect(l, TIMER_FOOTER_TOP, r_x, TIMER_FOOTER_BOTTOM, 15.0, c_inner, Some(argb(24, 255, 255, 255)));
+                    SelectObject(dc, f_sub_sm);
                     SetTextColor(dc, bgr(220, 220, 228));
                     let mut rb = RECT { left: px(l), right: px(r_x), top: px(TIMER_FOOTER_TOP), bottom: px(TIMER_FOOTER_BOTTOM) };
                     let mut bw = wide(txt);
                     DrawTextW(dc, bw.as_mut_ptr(), -1, &mut rb, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
             } else {
-                SelectObject(dc, f_hero);
-                SetTextColor(dc, bgr(255, 255, 255));
-                let mut rt = RECT { left: px(28), right: px(592), top: px(84), bottom: px(124) };
-                let mut tw = wide("No active timers");
-                DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-                SelectObject(dc, f_sub);
-                SetTextColor(dc, bgr(185, 185, 185));
-                let mut rs = RECT { left: px(28), right: px(592), top: px(126), bottom: px(148) };
-                let mut sw = wide(if editing_custom_timer() {
-                    "Type 1–1440 minutes, then press Enter"
-                } else {
-                    "Pick a preset or click the duration to type"
-                });
-                DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-                for (i, txt) in ["5 minutes", "15 minutes", "25 minutes"].into_iter().enumerate() {
-                    let bx = 106 + i as i32 * 142;
-                    rrect(bx, 162, bx + 122, 202, 13.0, timer_surface, None);
-                    let bounds = RECT { left: px(bx), right: px(bx + 122), top: px(162), bottom: px(202) };
+                for (i, txt) in ["5 min", "15 min", "25 min"].into_iter().enumerate() {
+                    let bx = 40 + i as i32 * 185;
+                    rrect(bx, 110, bx + 170, 146, 12.0, timer_surface, None);
+                    let bounds = RECT { left: px(bx), right: px(bx + 170), top: px(110), bottom: px(146) };
                     icon_label(bounds, "\u{E916}", txt, f_body, timer_icon);
                 }
 
-                // Custom timer stepper row: [ - ] [ MM minutes ] [ + ]  [ Start ]
-                rrect(TIMER_STEPPER.0, TIMER_CUSTOM_TOP, TIMER_STEPPER.1, TIMER_CUSTOM_BOTTOM, 13.0, timer_surface, None);
+                // Custom timer stepper row: [ - ] [ MM min ] [ + ]  [ Start ]
+                rrect(TIMER_STEPPER.0, TIMER_CUSTOM_TOP, TIMER_STEPPER.1, TIMER_CUSTOM_BOTTOM, 12.0, timer_surface, None);
                 SelectObject(dc, f_body);
                 SetTextColor(dc, bgr(220, 220, 232));
                 let mut rm = RECT { left: px(TIMER_STEPPER.0), right: px(TIMER_STEPPER.0 + 32), top: px(TIMER_CUSTOM_TOP), bottom: px(TIMER_CUSTOM_BOTTOM) };
@@ -1975,9 +1980,28 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 let mut pw = wide("+");
                 DrawTextW(dc, pw.as_mut_ptr(), -1, &mut rp, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-                rrect(TIMER_CUSTOM.0, TIMER_CUSTOM_TOP, TIMER_CUSTOM.1, TIMER_CUSTOM_BOTTOM, 13.0, argb(255, 50, 36, 24), None);
+                // macOS translucent amber-glass Start CTA with crisp filled play triangle
+                rrect(TIMER_CUSTOM.0, TIMER_CUSTOM_TOP, TIMER_CUSTOM.1, TIMER_CUSTOM_BOTTOM, 18.0, argb(255, 58, 38, 18), Some(argb(120, 255, 179, 80)));
                 let bounds = RECT { left: px(TIMER_CUSTOM.0), right: px(TIMER_CUSTOM.1), top: px(TIMER_CUSTOM_TOP), bottom: px(TIMER_CUSTOM_BOTTOM) };
-                icon_label(bounds, "\u{E768}", "Start Custom", f_body, timer_action);
+                let amber = bgr(255, 185, 105);
+                let cy_b = (bounds.top + bounds.bottom) / 2;
+                let tx_b = bounds.left + px(28);
+                let tri = [
+                    POINT { x: tx_b, y: cy_b - px(5) },
+                    POINT { x: tx_b + px(9), y: cy_b },
+                    POINT { x: tx_b, y: cy_b + px(5) },
+                ];
+                let tbr = CreateSolidBrush(amber);
+                let ob_t = SelectObject(dc, tbr);
+                let op_t = SelectObject(dc, GetStockObject(NULL_PEN));
+                Polygon(dc, tri.as_ptr(), 3);
+                SelectObject(dc, ob_t);
+                SelectObject(dc, op_t);
+                DeleteObject(tbr);
+                SelectObject(dc, f_body);
+                SetTextColor(dc, amber);
+                let mut rt = RECT { left: bounds.left + px(40), right: bounds.right - px(14), top: bounds.top, bottom: bounds.bottom };
+                DrawTextW(dc, wide("Start").as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
 
             SelectObject(dc, f_sub_sm);
@@ -2037,87 +2061,87 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
         }
         Tab::System => {
             let m = sysctrl::system_snapshot();
-            // 2×2 aesthetic dark black glass metric cards with progress bars & tinted icons
+            // Compact 2×2 dark black glass metric cards (matches Home's sleek height)
             let draw_metric = |lx: i32, ty: i32, rx: i32, by: i32, glyph: &str, _badge_bg: u32, icon_fg: u32, label: &str, val: &str, sub: &str, bar_pct: Option<(i32, u32)>| {
-                glass(lx, ty, rx, by, 16.0);
+                glass(lx, ty, rx, by, 14.0);
 
                 SelectObject(dc, f_icon_sm);
                 SetTextColor(dc, icon_fg);
-                let mut ri = RECT { left: px(lx + 16), right: px(lx + 30), top: px(ty + 16), bottom: px(ty + 30) };
+                let mut ri = RECT { left: px(lx + 14), right: px(lx + 28), top: px(ty + 9), bottom: px(ty + 23) };
                 let mut iw = wide(glyph);
                 DrawTextW(dc, iw.as_mut_ptr(), -1, &mut ri, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_card_title);
                 SetTextColor(dc, bgr(185, 185, 185));
-                let mut rl = RECT { left: px(lx + 34), right: px(rx - 14), top: px(ty + 15), bottom: px(ty + 33) };
+                let mut rl = RECT { left: px(lx + 32), right: px(rx - 34), top: px(ty + 8), bottom: px(ty + 24) };
                 let mut lw = wide(label);
                 DrawTextW(dc, lw.as_mut_ptr(), -1, &mut rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_sub_sm);
-                SetTextColor(dc, bgr(185, 185, 185));
-                let mut rs = RECT { left: px(lx + 56), right: px(rx - 14), top: px(ty + 67), bottom: px(ty + 83) };
+                SetTextColor(dc, bgr(156, 156, 166));
+                let mut rs = RECT { left: px(lx + 116), right: px(rx - 14), top: px(ty + 28), bottom: px(ty + 48) };
                 let mut sw = wide(sub);
-                DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
                 SelectObject(dc, f_hero);
                 SetTextColor(dc, bgr(255, 255, 255));
-                let mut rv = RECT { left: px(lx + 16), right: px(rx - 16), top: px(ty + 34), bottom: px(ty + 64) };
+                let mut rv = RECT { left: px(lx + 14), right: px(rx - 14), top: px(ty + 26), bottom: px(ty + 48) };
                 let mut vw = wide(val);
                 DrawTextW(dc, vw.as_mut_ptr(), -1, &mut rv, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 if let Some((pct, fill_c)) = bar_pct
                     && let Some(a) = aa.as_ref()
                 {
-                    let bw = (rx - lx - 32) as f32;
-                    a.fill_round_rect(pxf((lx + 16) as f32), pxf((by - 20) as f32), pxf(bw), pxf(6.0), pxf(3.0), c_track);
-                    let fw = (bw * pct.clamp(0, 100) as f32 / 100.0).max(6.0);
-                    a.fill_round_rect(pxf((lx + 16) as f32), pxf((by - 20) as f32), pxf(fw), pxf(6.0), pxf(3.0), fill_c);
+                    let bw = (rx - lx - 28) as f32;
+                    a.fill_round_rect(pxf((lx + 14) as f32), pxf((by - 14) as f32), pxf(bw), pxf(5.0), pxf(2.5), c_track);
+                    let fw = (bw * pct.clamp(0, 100) as f32 / 100.0).max(5.0);
+                    a.fill_round_rect(pxf((lx + 14) as f32), pxf((by - 14) as f32), pxf(fw), pxf(5.0), pxf(2.5), fill_c);
                 }
             };
 
             draw_metric(
-                14, 60, 304, 174, "\u{E950}",
+                14, 58, 304, 130, "\u{E950}",
                 argb(255, 32, 32, 32), bgr(230, 230, 230),
                 "MEMORY", &format!("{}%", m.ram_pct),
                 &format!("{:.1} / {:.1} GB used", m.ram_used_gb, m.ram_total_gb),
                 Some((m.ram_pct as i32, blue_argb)),
             );
-            rrect(268,70,290,92,11.0,c_inner,None);
+            rrect(272,65,292,85,10.0,c_inner,None);
             SelectObject(dc,f_icon_sm);
             SetTextColor(dc,bgr(221,221,230));
-            let mut memory_link = RECT{left:px(268),right:px(290),top:px(70),bottom:px(92)};
+            let mut memory_link = RECT{left:px(272),right:px(292),top:px(65),bottom:px(85)};
             DrawTextW(dc,wide("\u{E76C}").as_mut_ptr(),-1,&mut memory_link,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
 
             draw_metric(
-                316, 60, 606, 174, "\u{EDA2}",
+                316, 58, 606, 130, "\u{EDA2}",
                 argb(255, 32, 32, 32), bgr(230, 230, 230),
                 "STORAGE  C:", &format!("{:.0} GB free", m.disk_free_gb),
-                &format!("{}% used of {:.0} GB", m.disk_used_pct, m.disk_total_gb),
+                &format!("{}% of {:.0} GB", m.disk_used_pct, m.disk_total_gb),
                 Some((m.disk_used_pct as i32, argb(255, 180, 180, 180))),
             );
 
             let (b_val, b_sub, b_bar) = if let Some(bp) = m.battery_pct {
                 let c = if m.charging { argb(255, 100, 224, 157) } else if bp <= 15 { c_red } else { c_bat_white };
-                (format!("{bp}%"), if m.charging { "Charging · Plugged in" } else { "On battery" }, Some((bp as i32, c)))
+                (format!("{bp}%"), if m.charging { "Charging" } else { "On battery" }, Some((bp as i32, c)))
             } else {
-                ("AC Power".into(), "Desktop / No battery", None)
+                ("AC Power".into(), "No battery", None)
             };
             draw_metric(
-                14, 186, 304, 302, "\u{E83E}",
+                14, 138, 304, 210, "\u{E83E}",
                 argb(255, 32, 32, 32), bgr(236, 236, 236),
                 "BATTERY", &b_val, b_sub, b_bar,
             );
 
             let (down, up, hist) = sysctrl::net_snapshot();
             draw_metric(
-                316, 186, 606, 302, "\u{E774}",
+                316, 138, 606, 210, "\u{E774}",
                 argb(255, 32, 32, 32), bgr(230, 230, 230),
                 "NETWORK", &sysctrl::format_rate(down + up),
                 &format!("\u{2193} {}  \u{00B7}  \u{2191} {}", sysctrl::format_rate(down), sysctrl::format_rate(up)),
                 None,
             );
-            // Sparkline inside the bottom of the Network card
-            let (gx0, gx1, gy0, gy1) = (px(332), px(590), px(258), px(290));
+            // Compact sparkline inside the bottom of the Network card
+            let (gx0, gx1, gy0, gy1) = (px(330), px(592), px(185), px(201));
             let base_pen = CreatePen(PS_SOLID as i32, 1, bgr(52, 52, 56));
             let op0 = SelectObject(dc, base_pen);
             MoveToEx(dc, gx0, gy1, null_mut());

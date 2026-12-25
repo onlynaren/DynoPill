@@ -88,7 +88,7 @@ pub unsafe fn poll(tick: u32) {
         reset();
         return;
     }
-    if tick % 3 == 0 {
+    {
         let on = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
         if let Some(old) = CAPS.replace(Some(on))
             && old != on
@@ -376,6 +376,15 @@ impl Status {
                     } else {
                         line(p(-3.2, 7.0), p(3.2, 7.0));
                     }
+                    // Right-side status pill indicator matching the concept sheet
+                    canvas.fill_round_rect(
+                        rect.right as f32 - s(29.0),
+                        cy - s(3.5),
+                        s(14.0),
+                        s(7.0),
+                        s(3.5),
+                        if on { tint(0xf5f5f7) } else { ((alpha * 64.0).round() as u32) << 24 | 0xffffff },
+                    );
                 }
                 Self::Airplane(on) => {
                     let outline = [
