@@ -53,6 +53,7 @@ thread_local! {
     static MORPH_SNAP: Cell<Option<(HDC, HBITMAP, HGDIOBJ, i32, i32)>> = const { Cell::new(None) };
     static IMAGE_PREVIEW: RefCell<Option<std::rc::Rc<Content>>> = const { RefCell::new(None) };
     static PREVIEW_CACHE: RefCell<Option<(history::StoredImage, Vec<u8>)>> = const { RefCell::new(None) };
+    static THUMB_CACHE: RefCell<Vec<(history::StoredImage, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
     static CLIP_QUERY: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     static CLIP_SEARCH: Cell<bool> = const { Cell::new(false) };
     static PAUSE_MENU: Cell<bool> = const { Cell::new(false) };
@@ -1134,15 +1135,15 @@ unsafe fn finish_item_menu(h: HWND, action: Option<usize>) {
 }
 
 unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
-    if (230..=254).contains(&y) {
-        if (14..=390).contains(&x) {
+    if (228..=258).contains(&y) {
+        if (544..=574).contains(&x) && CLIP_QUERY.with_borrow(|q| !q.is_empty()) {
+            CLIP_QUERY.with_borrow_mut(Vec::clear);
+            reset_clip_scroll();
+        } else if (14..=574).contains(&x) {
             CLIP_SEARCH.set(true);
             SetForegroundWindow(h);
             SetFocus(h);
-        } else if (397..=459).contains(&x) {
-            CLIP_QUERY.with_borrow_mut(Vec::clear);
-            reset_clip_scroll();
-        } else if (468..=606).contains(&x) {
+        } else if (580..=606).contains(&x) {
             clipboard_undo(h);
         }
         InvalidateRect(h, null(), 0);
@@ -1166,7 +1167,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
                 InvalidateRect(h, null(), 0);
                 return;
             }
-            if (242..=294).contains(&x) {
+            if (262..=294).contains(&x) {
                 HISTORY.with_borrow_mut(History::clear_clips);
                 CLIP_SCROLL.set(0);
                 toast("Copied cleared");
@@ -1203,7 +1204,7 @@ unsafe fn click_clipboard(h: HWND, x: i32, y: i32, mut press: POINT) {
     }
     // Right column: SHELF (x = 316..606)
     if (316..=606).contains(&x) {
-        if (68..=92).contains(&y) && (544..=596).contains(&x) {
+        if (68..=92).contains(&y) && (568..=596).contains(&x) {
             HISTORY.with_borrow_mut(History::clear_shelf);
             SHELF_SCROLL.set(0);
             sysctrl::save_shelf();
@@ -1529,10 +1530,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             let mut capw = wide(if pause.is_some() { "Resume" } else if cap_on { "●  On" } else { "Off" });
             DrawTextW(dc, capw.as_mut_ptr(), -1, &mut r_cap, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-            rrect(242, 70, 294, 90, 10.0, c_inner, None);
+            rrect(266, 68, 290, 92, 12.0, argb(18, 255, 255, 255), None);
+            SelectObject(dc, f_icon_sm);
             SetTextColor(dc, bgr(206, 206, 214));
-            let mut r_cc = RECT { left: px(242), right: px(294), top: px(70), bottom: px(90) };
-            let mut ccw = wide("Clear");
+            let mut r_cc = RECT { left: px(266), right: px(290), top: px(68), bottom: px(92) };
+            let mut ccw = wide("\u{E74D}");
             DrawTextW(dc, ccw.as_mut_ptr(), -1, &mut r_cc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             glass(316, 60, 606, 224, 11.0);
@@ -1543,11 +1545,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             DrawTextW(dc, slw.as_mut_ptr(), -1, &mut r_sl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             r_sl.right=px(534); SelectObject(dc,f_sub_sm); DrawTextW(dc,wide("Drag to share").as_mut_ptr(),-1,&mut r_sl,DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
-            rrect(544, 70, 596, 90, 10.0, c_inner, None);
-            SelectObject(dc, f_sub_sm);
+            rrect(572, 68, 596, 92, 12.0, argb(18, 255, 255, 255), None);
+            SelectObject(dc, f_icon_sm);
             SetTextColor(dc, bgr(206, 206, 214));
-            let mut r_sc = RECT { left: px(544), right: px(596), top: px(70), bottom: px(90) };
-            let mut scw = wide("Clear");
+            let mut r_sc = RECT { left: px(572), right: px(596), top: px(68), bottom: px(92) };
+            let mut scw = wide("\u{E74D}");
             DrawTextW(dc, scw.as_mut_ptr(), -1, &mut r_sc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
             let hot_cr = HOT_COL_ROW.get();
@@ -1565,6 +1567,12 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                     } else if pause.is_some() { "Clipboard capture is paused." }
                     else if cap_on { "Copy text or an image\nto see it here." } else { "Toggle 'On' above to\nsave copied items." });
                     DrawTextW(dc, w.as_mut_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK);
+                    if !filtering {
+                        SetTextColor(dc, bgr(118, 118, 126));
+                        let mut rh = RECT { left: px(28), right: px(290), top: px(198), bottom: px(222) };
+                        let mut hw = wide("Space to preview  ·  Ctrl+Space click-through");
+                        DrawTextW(dc, hw.as_mut_ptr(), -1, &mut rh, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    }
                 } else {
                     for (i, item) in clips.iter().enumerate() {
                         let y0 = 96 + i as i32 * 32;
@@ -1573,10 +1581,36 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                         SetTextColor(dc, bgr(238, 238, 244));
                         let mut r = RECT { left: px(50), right: px(235), top: px(y0), bottom: px(y0 + 26) };
                         let title=item.value.title();
-                        let glyph=match &*item.value{Content::Image(_)=>"\u{EB9F}",_ if title.starts_with("http")=>"\u{E71B}",_ if title.contains('=')=>"\u{E943}",_=>"\u{E8E4}"};
-                        SelectObject(dc,f_icon_sm);SetTextColor(dc,0xd5b99c);
-                        let mut icon=RECT{left:px(28),right:px(49),..r};
-                        DrawTextW(dc,wide(glyph).as_mut_ptr(),-1,&mut icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                        if let Content::Image(img) = &*item.value {
+                            let thumb_rect = RECT { left: px(30), right: px(48), top: px(y0 + 4), bottom: px(y0 + 22) };
+                            THUMB_CACHE.with_borrow_mut(|thumbs| {
+                                let pos = thumbs.iter().position(|(k, _)| k == img);
+                                let idx = match pos {
+                                    Some(p) => p,
+                                    None => {
+                                        if let Some(bytes) = img.load_thumb() {
+                                            if thumbs.len() >= 12 { thumbs.remove(0); }
+                                            thumbs.push((img.clone(), bytes));
+                                            thumbs.len() - 1
+                                        } else {
+                                            return;
+                                        }
+                                    }
+                                };
+                                let saved_t = SaveDC(dc);
+                                let rgn = CreateRoundRectRgn(thumb_rect.left, thumb_rect.top, thumb_rect.right + 1, thumb_rect.bottom + 1, px(4), px(4));
+                                SelectClipRgn(dc, rgn);
+                                history::preview(dc, &thumbs[idx].1, thumb_rect);
+                                SelectClipRgn(dc, null_mut());
+                                DeleteObject(rgn);
+                                RestoreDC(dc, saved_t);
+                            });
+                        } else {
+                            let glyph=match &*item.value{_ if title.starts_with("http")=>"\u{E71B}",_ if title.contains('=')=>"\u{E943}",_=>"\u{E8E4}"};
+                            SelectObject(dc,f_icon_sm);SetTextColor(dc,0xd5b99c);
+                            let mut icon=RECT{left:px(28),right:px(49),..r};
+                            DrawTextW(dc,wide(glyph).as_mut_ptr(),-1,&mut icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                        }
                         SelectObject(dc,f_sub);SetTextColor(dc,0xf4eeee);
                         let mut tw=wide(&title);
                         DrawTextW(dc, tw.as_mut_ptr(), -1, &mut r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -1658,18 +1692,55 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             });
             let query = CLIP_QUERY.with_borrow(|query| String::from_utf16_lossy(query));
             let can_undo = HISTORY.with_borrow(History::can_undo);
-            for (left, right, label, enabled) in [
-                (14, 390, if CLIP_SEARCH.get() {format!("{}│",query)}
-                    else if query.is_empty() {"Search Clipboard and Shelf".into()} else {query.clone()}, true),
-                (397, 459, "Reset".into(), !query.is_empty()),
-                (468, 606, "Undo removal".into(), can_undo),
-            ] {
-                rrect(left, 230, right, 254, 8.0, c_inner, (left == 14 && CLIP_SEARCH.get()).then_some(c_active_ring));
-                SelectObject(dc,f_sub_sm);
-                SetTextColor(dc, if enabled { bgr(235,235,242) } else { bgr(130,130,140) });
-                let mut bounds=RECT{left:px(left+9),right:px(right-9),top:px(230),bottom:px(254)};
-                DrawTextW(dc,wide(&label).as_mut_ptr(),-1,&mut bounds,
-                    DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX|if left==14 {DT_LEFT}else{DT_CENTER});
+            // macOS Spotlight full-pill search bar with embedded clear (×) circle
+            rrect(14, 230, 574, 256, 13.0, argb(22, 255, 255, 255), CLIP_SEARCH.get().then_some(c_active_ring));
+            SelectObject(dc, f_icon_sm);
+            SetTextColor(dc, bgr(142, 142, 150));
+            let mut r_mg = RECT { left: px(21), right: px(41), top: px(230), bottom: px(256) };
+            DrawTextW(dc, wide("\u{E721}").as_mut_ptr(), -1, &mut r_mg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, f_sub_sm);
+            SetTextColor(dc, if query.is_empty() && !CLIP_SEARCH.get() { bgr(142, 142, 150) } else { bgr(240, 240, 246) });
+            let search_label = if CLIP_SEARCH.get() { format!("{query}│") }
+                else if query.is_empty() { "Search Clipboard and Shelf".into() } else { query.clone() };
+            let mut r_q = RECT { left: px(42), right: px(544), top: px(230), bottom: px(256) };
+            DrawTextW(dc, wide(&search_label).as_mut_ptr(), -1, &mut r_q, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            if !query.is_empty() {
+                rrect(550, 235, 566, 251, 8.0, argb(56, 255, 255, 255), None);
+                SelectObject(dc, f_sub_sm);
+                SetTextColor(dc, bgr(16, 16, 18));
+                let mut r_x = RECT { left: px(550), right: px(566), top: px(234), bottom: px(251) };
+                DrawTextW(dc, wide("×").as_mut_ptr(), -1, &mut r_x, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            // Borderless circular glass Undo button beside the search pill (macOS SF arrow.uturn.backward)
+            rrect(580, 230, 606, 256, 13.0, argb(if can_undo { 28 } else { 14 }, 255, 255, 255), None);
+            if let Some(a) = aa.as_ref() {
+                let col = if can_undo { argb(245, 238, 238, 244) } else { argb(255, 108, 108, 116) };
+                let sw = pxf(1.35);
+                let cx = pxf(593.0);
+                let cy = pxf(243.0);
+                let u = pxf(1.0);
+                // Top shaft pointing left
+                a.stroke_line((cx - 4.0 * u, cy - 2.2 * u), (cx + 1.4 * u, cy - 2.2 * u), sw, col);
+                // Smooth U-turn semicircle on the right
+                let rx = cx + 1.4 * u;
+                let ry = cy + 0.8 * u;
+                let rad = 3.0 * u;
+                let steps = 10usize;
+                for s_i in 0..steps {
+                    let a0 = -std::f32::consts::FRAC_PI_2 + s_i as f32 * std::f32::consts::PI / steps as f32;
+                    let a1 = -std::f32::consts::FRAC_PI_2 + (s_i + 1) as f32 * std::f32::consts::PI / steps as f32;
+                    a.stroke_line(
+                        (rx + rad * a0.cos(), ry + rad * a0.sin()),
+                        (rx + rad * a1.cos(), ry + rad * a1.sin()),
+                        sw,
+                        col,
+                    );
+                }
+                // Short bottom tail
+                a.stroke_line((rx, ry + rad), (cx - 1.2 * u, ry + rad), sw, col);
+                // Crisp chevron arrowhead on the left
+                a.stroke_line((cx - 4.4 * u, cy - 2.2 * u), (cx - 1.8 * u, cy - 4.8 * u), sw, col);
+                a.stroke_line((cx - 4.4 * u, cy - 2.2 * u), (cx - 1.8 * u, cy + 0.4 * u), sw, col);
             }
             ITEM_MENU.with_borrow(|menu| {
                 let Some(menu) = menu else { return };

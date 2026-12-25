@@ -21,6 +21,7 @@ pub enum Status {
     WifiConnected,
     WifiOff,
     Airplane(bool),
+    CapsLock(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ thread_local! {
     static BRIGHTNESS: Cell<Option<u32>> = const { Cell::new(None) };
     static WIFI: Cell<Option<Wifi>> = const { Cell::new(None) };
     static AIRPLANE: Cell<Option<bool>> = const { Cell::new(None) };
+    static CAPS: Cell<Option<bool>> = const { Cell::new(None) };
     static WIFI_QUERY: RefCell<Option<Receiver<Option<Wifi>>>> = const { RefCell::new(None) };
     static METER: Cell<Option<(f32, f32, std::time::Instant)>> = const { Cell::new(None) };
 }
@@ -44,6 +46,7 @@ pub fn reset() {
     BRIGHTNESS.set(None);
     WIFI.set(None);
     AIRPLANE.set(None);
+    CAPS.set(None);
     WIFI_QUERY.set(None);
     METER.set(None);
     if STATUS_PILL.replace(None).is_some() {
@@ -84,6 +87,14 @@ pub unsafe fn poll(tick: u32) {
     if !settings::yes("alerts") {
         reset();
         return;
+    }
+    if tick % 3 == 0 {
+        let on = (GetKeyState(VK_CAPITAL as i32) & 1) != 0;
+        if let Some(old) = CAPS.replace(Some(on))
+            && old != on
+        {
+            notify(Status::CapsLock(on));
+        }
     }
     if tick % 6 == 0 {
         let current = airplane_mode();
@@ -317,6 +328,8 @@ impl Status {
             Self::WifiOff => "Wi-Fi Off".into(),
             Self::Airplane(true) => "Airplane Mode On".into(),
             Self::Airplane(false) => "Airplane Mode Off".into(),
+            Self::CapsLock(true) => "Caps Lock On".into(),
+            Self::CapsLock(false) => "Caps Lock Off".into(),
         }
     }
 
@@ -333,6 +346,7 @@ impl Status {
             Self::WifiOff => 0x999ba3,
             Self::Airplane(true) => 0xffaa48,
             Self::Airplane(false) => 0xa8aab2,
+            Self::CapsLock(false) => 0x999ba3,
             _ => 0xf5f5f7,
         };
         let tint = |rgb| ((alpha * 255.0).round() as u32) << 24 | rgb;
@@ -341,6 +355,28 @@ impl Status {
             let p = |x, y| (cx + s(x), cy + s(y));
             let line = |from, to| canvas.stroke_line(from, to, s(1.6), tint(color));
             match self {
+                Self::CapsLock(on) => {
+                    // Up-arrow + baseline bar (classic Caps Lock glyph)
+                    line(p(0.0, -7.0), p(-6.0, -1.0));
+                    line(p(0.0, -7.0), p(6.0, -1.0));
+                    line(p(-6.0, -1.0), p(-2.5, -1.0));
+                    line(p(6.0, -1.0), p(2.5, -1.0));
+                    line(p(-2.5, -1.0), p(-2.5, 4.0));
+                    line(p(2.5, -1.0), p(2.5, 4.0));
+                    line(p(-2.5, 4.0), p(2.5, 4.0));
+                    if on {
+                        canvas.fill_round_rect(
+                            cx - s(3.2),
+                            cy + s(6.0),
+                            s(6.4),
+                            s(2.0),
+                            s(1.0),
+                            tint(color),
+                        );
+                    } else {
+                        line(p(-3.2, 7.0), p(3.2, 7.0));
+                    }
+                }
                 Self::Airplane(on) => {
                     let outline = [
                         (-10.0, 0.0),
@@ -538,6 +574,8 @@ fn status_pill_previews() {
         Status::WifiOff,
         Status::Airplane(true),
         Status::Airplane(false),
+        Status::CapsLock(true),
+        Status::CapsLock(false),
     ];
     unsafe {
         let screen = GetDC(null_mut());

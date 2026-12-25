@@ -54,9 +54,16 @@ unsafe fn click_home(h:HWND,x:i32,y:i32){
             else{sysctrl::set_brightness(v,h);SLIDER_DRAG.set(DragSlider::Brightness)}
         }
         2 if dy< -9=>{if let Some(m)=sysctrl::toggle_mute(){VOL_MUTED.set(m)}},
-        2=>open("ms-settings:sound"),
+        2=>{
+            if let Some(name)=sysctrl::cycle_audio_output(){
+                toast(&format!("Output · {name}"));
+            }else{
+                open("ms-settings:sound");
+            }
+        }
         3=>open("ms-settings:display"),
-        _ if dy>18=>sysctrl::refresh_bt(h,true),
+        _ if dy>18 && x<c.x+35=>sysctrl::refresh_bt(h,true),
+        _ if dy>18=>open("ms-settings:bluetooth"),
         _=>open("ms-settings:bluetooth"),
     }
     InvalidateRect(h,null(),0);
@@ -90,17 +97,12 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
         let center=|s:&str,y:i32,size:i32,color:u32|text(s,c.x+5,c.width-10,mid+y,size,color,false);
         let dim=0xb8b6b4;
         let title=|s:&str|text(s,c.x+10,c.width-20,top+16,10,0xffffff,false);
-        let chip=|x:i32,w:i32,s:&str|{
-            if let Some(a)=aa{a.fill_round_rect(px(x) as f32,px(bottom-28) as f32,px(w) as f32,px(18) as f32,px(9) as f32,0xff2b2b30);}
-            text(s,x+1,w-2,bottom-19,9,0xffffff,false);
-        };
         match c.id{
             0=>{
                 let t=settings::time();
                 let size=((c.width-10)*16/(t.chars().count().max(1) as i32*10)).clamp(11,25);
-                center(&t,if c.height==1{-8}else{-19},size,0xffffff);
-                center(&settings::date(),if c.height==1{15}else{3},10,dim);
-                if c.height>1{chip(c.x+(c.width-64)/2,64,&timer_status().map(|t|t.1).unwrap_or_else(||"◷  Timers  ›".into()));}
+                center(&t,-10,size,0xffffff);
+                center(&settings::date(),12,10,dim);
             }
             1=>{
                 let s=desktop::track();
@@ -152,7 +154,20 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
                 if c.height>1{
                     if let Some(a)=aa{a.hline(px(c.x+10) as f32,px(right-10) as f32,px(top+60) as f32,1.,0x24ffffff);}
                     if let Some(second)=bt.get(1){text(second,c.x+10,c.width-20,top+73,9,dim,false);}
-                    chip(c.x+10,48,"Refresh");
+                    if let Some(a)=aa{
+                        a.fill_round_rect(px(c.x+10) as f32,px(bottom-30) as f32,px(22) as f32,px(22) as f32,px(11) as f32,0x18ffffff);
+                        a.fill_round_rect(px(c.x+38) as f32,px(bottom-30) as f32,px(22) as f32,px(22) as f32,px(11) as f32,0x18ffffff);
+                    }
+                    let icon_f = sysctrl::ui_font(dpi, 10, 400, &wide(sysctrl::icon_font_name()));
+                    let oi = SelectObject(dc, icon_f);
+                    SetTextColor(dc, 0xffffff);
+                    let mut r1 = RECT { left: px(c.x+10), right: px(c.x+32), top: px(bottom-30), bottom: px(bottom-8) };
+                    DrawTextW(dc, wide("\u{E72C}").as_mut_ptr(), -1, &mut r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SetTextColor(dc, bgr(119,181,255));
+                    let mut r2 = RECT { left: px(c.x+38), right: px(c.x+60), top: px(bottom-30), bottom: px(bottom-8) };
+                    DrawTextW(dc, wide("\u{E702}").as_mut_ptr(), -1, &mut r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    SelectObject(dc, oi);
+                    DeleteObject(icon_f);
                 }
             }
         }

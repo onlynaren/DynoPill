@@ -68,6 +68,33 @@ impl StoredImage {
     pub fn load(&self) -> Option<Vec<u8>> {
         std::fs::read(&self.file.0).ok()
     }
+    /// Downsample to a tiny 24x24 32-bit DIB (~2.3 KB) so thumbnail caching never bloats RAM.
+    pub fn load_thumb(&self) -> Option<Vec<u8>> {
+        let src = self.load()?;
+        let (sw, sh_raw) = (number(&src, 4), number(&src, 8));
+        let sh = sh_raw.abs();
+        if sw <= 0 || sh <= 0 || src.len() < 40 + (sw as usize) * (sh as usize) * 4 {
+            return None;
+        }
+        const T: i32 = 24;
+        let mut dst = vec![0u8; 40 + (T * T * 4) as usize];
+        dst[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dst[4..8].copy_from_slice(&T.to_le_bytes());
+        dst[8..12].copy_from_slice(&(-T).to_le_bytes()); // top-down
+        dst[12..14].copy_from_slice(&1u16.to_le_bytes());
+        dst[14..16].copy_from_slice(&32u16.to_le_bytes());
+        for dy in 0..T {
+            let sy = (dy as i64 * sh as i64 / T as i64) as i32;
+            let src_row = if sh_raw > 0 { sh - 1 - sy } else { sy } as usize;
+            for dx in 0..T {
+                let sx = (dx as i64 * sw as i64 / T as i64) as usize;
+                let si = 40 + (src_row * sw as usize + sx) * 4;
+                let di = 40 + ((dy * T + dx) as usize) * 4;
+                dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+            }
+        }
+        Some(dst)
+    }
 }
 #[derive(Clone, PartialEq)]
 pub enum Content {

@@ -361,7 +361,7 @@ pub fn icon_font_name() -> &'static str {
 }
 
 pub unsafe fn ui_font(dpi: i32, size: i32, weight: i32, face: &[u16]) -> HFONT {
-    native_font(dpi, size, weight, face, ANTIALIASED_QUALITY as u32)
+    native_font(dpi, size, weight, face, CLEARTYPE_QUALITY as u32)
 }
 
 unsafe fn native_font(dpi: i32, size: i32, weight: i32, face: &[u16], quality: u32) -> HFONT {
@@ -765,6 +765,138 @@ pub fn toggle_mute() -> Option<bool> {
     }
 }
 
+/// Cycle the default Windows audio output (e.g. speakers <-> Bluetooth earbuds).
+/// Returns the new device's friendly name, or `None` if fewer than 2 active outputs exist.
+pub fn cycle_audio_output() -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    // PKEY_Device_FriendlyName = {a45c254e-df1c-4efd-8020-67d146a850e0}, pid = 14
+    const PKEY_FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 14,
+    };
+    type EnumEndpointsFn = unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32;
+    type GetCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> i32;
+    type ItemFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+    type GetIdFn = unsafe extern "system" fn(*mut c_void, *mut PWSTR) -> i32;
+    type OpenPropFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
+    type GetPropValFn = unsafe extern "system" fn(*mut c_void, *const DEVPROPKEY, *mut [u8; 24]) -> i32;
+    type SetDefaultFn = unsafe extern "system" fn(*mut c_void, PCWSTR, u32) -> i32;
+
+    unsafe fn device_id(dev: *mut c_void) -> Option<String> {
+        let mut raw = PWSTR::null();
+        let vt = *(dev as *const *const GetIdFn);
+        if (*vt.add(5))(dev, &mut raw) < 0 || raw.is_null() {
+            return None;
+        }
+        let s = raw.to_string().ok();
+        CoTaskMemFree(raw.0.cast());
+        s
+    }
+
+    unsafe fn device_name(dev: *mut c_void) -> String {
+        let mut store: *mut c_void = null_mut();
+        let vt = *(dev as *const *const OpenPropFn);
+        if (*vt.add(4))(dev, 0, &mut store) < 0 || store.is_null() {
+            return "Audio Output".into();
+        }
+        let mut pv = [0u8; 24]; // PROPVARIANT
+        let vt_p = *(store as *const *const GetPropValFn);
+        let ok = (*vt_p.add(5))(store, &PKEY_FRIENDLY_NAME, &mut pv) >= 0;
+        let name = if ok && u16::from_le_bytes([pv[0], pv[1]]) == 31 {
+            // VT_LPWSTR (31)
+            let ptr = usize::from_le_bytes(pv[8..16].try_into().unwrap_or([0; 8])) as *mut u16;
+            if !ptr.is_null() {
+                let s = PWSTR(ptr).to_string().ok();
+                CoTaskMemFree(ptr.cast());
+                s
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        release(store);
+        name.unwrap_or_else(|| "Audio Output".into())
+    }
+
+    unsafe {
+        let mut enumerator: *mut c_void = null_mut();
+        if CoCreateInstance(
+            &CLSID_MMDEVICE_ENUMERATOR,
+            null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IMMDEVICE_ENUMERATOR,
+            &mut enumerator,
+        ) < 0
+            || enumerator.is_null()
+        {
+            return None;
+        }
+        // Current default endpoint id
+        let mut def_dev: *mut c_void = null_mut();
+        let vt_def = *(enumerator as *const *const GetDefaultFn);
+        let cur_id = if (*vt_def.add(4))(enumerator, 0, 1, &mut def_dev) >= 0 && !def_dev.is_null() {
+            let id = device_id(def_dev);
+            release(def_dev);
+            id
+        } else {
+            None
+        };
+        // Enumerate active render endpoints (eRender = 0, DEVICE_STATE_ACTIVE = 1)
+        let mut col: *mut c_void = null_mut();
+        let vt_en = *(enumerator as *const *const EnumEndpointsFn);
+        if (*vt_en.add(3))(enumerator, 0, 1, &mut col) < 0 || col.is_null() {
+            release(enumerator);
+            return None;
+        }
+        let mut count = 0u32;
+        let vt_cnt = *(col as *const *const GetCountFn);
+        let _ = (*vt_cnt.add(3))(col, &mut count);
+        let mut list = Vec::new();
+        let vt_it = *(col as *const *const ItemFn);
+        for i in 0..count {
+            let mut d: *mut c_void = null_mut();
+            if (*vt_it.add(4))(col, i, &mut d) >= 0 && !d.is_null() {
+                if let Some(id) = device_id(d) {
+                    list.push((id, device_name(d)));
+                }
+                release(d);
+            }
+        }
+        release(col);
+        release(enumerator);
+        if list.len() < 2 {
+            return None;
+        }
+        let next_idx = cur_id
+            .and_then(|c| list.iter().position(|(id, _)| id == &c))
+            .map(|i| (i + 1) % list.len())
+            .unwrap_or(0);
+        let (target_id, target_name) = &list[next_idx];
+        let mut policy: *mut c_void = null_mut();
+        if CoCreateInstance(
+            &CLSID_POLICY_CONFIG,
+            null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IPOLICY_CONFIG,
+            &mut policy,
+        ) < 0
+            || policy.is_null()
+        {
+            return None;
+        }
+        let id_w = wide(target_id);
+        let vt_set = *(policy as *const *const SetDefaultFn);
+        for role in [0u32, 1, 2] {
+            let _ = (*vt_set.add(13))(policy, PCWSTR(id_w.as_ptr()), role);
+        }
+        release(policy);
+        Some(target_name.clone())
+    }
+}
+
 // ---------------- Screen Brightness (async WMI) ----------------
 
 pub fn brightness_cached() -> i32 {
@@ -968,7 +1100,8 @@ fn native_bluetooth() -> std::io::Result<Vec<String>> {
         fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29),
         pid: 15,
     };
-    let mut names = Vec::new();
+    let mut connected_names = Vec::new();
+    let mut paired_names = Vec::new();
     unsafe {
         let devices = SetupDiGetClassDevsW(&BLUETOOTH, null(), null_mut(), DIGCF_PRESENT);
         if devices == INVALID_HANDLE_VALUE as _ {
@@ -989,10 +1122,18 @@ fn native_bluetooth() -> std::io::Result<Vec<String>> {
             }
             let mut property_type = 0;
             let mut connected = 0u8;
-            if SetupDiGetDevicePropertyW(devices, &device, &CONNECTED, &mut property_type,
-                &mut connected, 1, null_mut(), 0) == 0 || property_type != DEVPROP_TYPE_BOOLEAN || connected == 0 {
-                continue;
-            }
+            let is_connected = SetupDiGetDevicePropertyW(
+                devices,
+                &device,
+                &CONNECTED,
+                &mut property_type,
+                &mut connected,
+                1,
+                null_mut(),
+                0,
+            ) != 0
+                && property_type == DEVPROP_TYPE_BOOLEAN
+                && connected != 0;
             let mut name = [0u16; 512];
             if SetupDiGetDevicePropertyW(devices, &device, &DEVPKEY_Device_FriendlyName,
                 &mut property_type, name.as_mut_ptr().cast(), std::mem::size_of_val(&name) as u32,
@@ -1004,14 +1145,28 @@ fn native_bluetooth() -> std::io::Result<Vec<String>> {
             let lower = name.to_lowercase();
             if !name.is_empty() && !["enumerator","adapter","radio","bluetooth device","le generic",
                 "avrcp","rfcomm","service","protocol","network","tdi","hid"].iter().any(|word| lower.contains(word))
-                && !names.contains(&name)
             {
-                names.push(name);
-                if names.len() == 3 { break; }
+                if is_connected {
+                    if !connected_names.contains(&name) {
+                        connected_names.push(name);
+                    }
+                } else if !paired_names.contains(&name) && !connected_names.contains(&name) {
+                    paired_names.push(name);
+                }
             }
         }
         SetupDiDestroyDeviceInfoList(devices);
     }
+    let mut names = connected_names;
+    for p in paired_names {
+        if names.len() >= 3 {
+            break;
+        }
+        if !names.contains(&p) {
+            names.push(p);
+        }
+    }
+    names.truncate(3);
     Ok(names)
 }
 
@@ -1039,6 +1194,9 @@ pub fn refresh_bt(panel: HWND, force: bool) {
     }
     if BT_BUSY.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if force && let Ok(mut c) = BT_CACHE.lock() {
+        *c = None;
     }
     let hwnd = panel as usize;
     std::thread::spawn(move || {

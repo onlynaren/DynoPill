@@ -423,8 +423,16 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
 
     match g.stage {
         Stage::TwoCards => {
+            let shelf_count = HISTORY.with_borrow(|his| {
+                his.list.iter().filter(|it| matches!(&*it.value, Content::Path(_))).count()
+            });
+            let shelf_label = if shelf_count > 0 {
+                format!("Clipboard / Shelf \u{00B7} {shelf_count}")
+            } else {
+                "Clipboard / Shelf".into()
+            };
             let items: [(&str, &str, &str); 2] = [
-                ("\u{E8B7}", "Clipboard / Shelf", "Save for quick drag"),
+                ("\u{E8B7}", &shelf_label, "Save for quick drag"),
                 ("\u{E8A5}", "Doc Converter", "Word \u{00B7} PDF \u{00B7} Markdown"),
             ];
             for (i, (glyph, title, sub)) in items.iter().enumerate() {

@@ -54,7 +54,7 @@ static MORPH:Cell<Option<(bool, std::time::Instant, i32, i32, i32, i32)>>=const{
 static MORPH_PROGRESS:Cell<(bool, f32)>=const{Cell::new((true, 1.0))};
 }
 
-const POP_IN_MS: f32 = 260.0;
+const POP_IN_MS: f32 = 290.0;
 const POP_OUT_MS: f32 = 220.0;
 
 pub fn morph_active() -> bool {
@@ -71,8 +71,8 @@ pub fn morph_is_tab_switch() -> bool {
 
 fn ripple_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let raw = 1.0 - (-6.0 * t).exp() * (5.2 * t).cos();
-    let norm = 1.0 - (-6.0_f32).exp() * 5.2_f32.cos();
+    let raw = 1.0 - (-5.0 * t).exp() * (6.8 * t).cos();
+    let norm = 1.0 - (-5.0_f32).exp() * 6.8_f32.cos();
     raw / norm
 }
 
@@ -812,11 +812,46 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
                 let font = sysctrl::notch_text_font(dpi, 14, 400);
                 let old = SelectObject(dc, font);
                 SetTextColor(dc, settings::text_color());
-                let mut area = RECT { left: s(26), right: rect.right - s(10), top: 0, bottom: rect.bottom };
+                let mut area = RECT { left: s(26), right: rect.right - if show_media && !timer { s(24) } else { s(10) }, top: 0, bottom: rect.bottom };
                 let mut buf = wide(&clock_txt);
                 DrawTextW(dc, buf.as_mut_ptr(), -1, &mut area, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(dc, old);
                 DeleteObject(font);
+                if let Some(canvas) = sysctrl::AaCanvas::new(dc) {
+                    let cy = rect.bottom as f32 / 2.0;
+                    if timer {
+                        let frac = tools::countdown_fraction().clamp(0.0, 1.0);
+                        let cx = s(18) as f32;
+                        let r = s(9) as f32;
+                        let steps = 20usize;
+                        let end = (steps as f32 * frac).round().max(1.0) as usize;
+                        for seg in 0..end {
+                            let a0 = -std::f32::consts::FRAC_PI_2 + seg as f32 * std::f32::consts::TAU / steps as f32;
+                            let a1 = -std::f32::consts::FRAC_PI_2 + (seg + 1) as f32 * std::f32::consts::TAU / steps as f32;
+                            canvas.stroke_line(
+                                (cx + r * a0.cos(), cy + r * a0.sin()),
+                                (cx + r * a1.cos(), cy + r * a1.sin()),
+                                (1.4 * dpi as f32 / 96.0).max(1.0),
+                                0xff_ff_9f_0a,
+                            );
+                        }
+                    } else if show_media {
+                        let t = GetTickCount64() as f32 / 220.0;
+                        let base_x = (rect.right - s(19)) as f32;
+                        for b in 0..3 {
+                            let wave = (t + b as f32 * 1.15).sin() * 0.5 + 0.5;
+                            let bh = (s(3) as f32 + wave * s(7) as f32).max(2.0);
+                            canvas.fill_round_rect(
+                                base_x + (b * s(4)) as f32,
+                                cy - bh / 2.0,
+                                (2.2 * dpi as f32 / 96.0).max(1.5),
+                                bh,
+                                1.0,
+                                0xd8_f5_f5_f7,
+                            );
+                        }
+                    }
+                }
             } else {
                 let dpi = desktop::dpi(h).max(96);
                 let font = sysctrl::notch_text_font(dpi, 14, 400);
