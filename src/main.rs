@@ -1220,6 +1220,20 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESU
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut cli = std::env::args().skip(1);
+        match cli.next().as_deref() {
+            Some("--settings") => {
+                if let Some(args) = cli.next() {
+                    settings::run_settings_helper(&args);
+                }
+                return;
+            }
+            Some("--word") => {
+                let code = cli.next().map(|args| settings::run_word_helper(&args)).unwrap_or(-1);
+                std::process::exit(code);
+            }
+            _ => {}
+        }
         if OleInitialize(null()) < 0 {
             return;
         }
@@ -1228,6 +1242,7 @@ fn main() {
             PostMessageW(existing, WM_HOTKEY, 1, 0);
             return;
         }
+        history::cleanup_stale_images();
         let instance = GetModuleHandleW(null());
         let class = WNDCLASSW {
             lpfnWndProc: Some(proc),

@@ -43,19 +43,11 @@ A lightweight, local dynamic island for Windows. Built in Rust with a pure-black
 
 ## Build & Test
 
-Requires Windows x64, Rust (`cargo`), and Node.js (`npm`).
+Requires Windows x64 and Rust (`cargo`).
 
 ```powershell
 cargo build --release --locked
 cargo test --release --locked
-```
-
-Optional Document Studio bundle & browser tests (requires Chrome):
-
-```powershell
-npm.cmd ci --ignore-scripts
-npm.cmd run build
-node studio.test.mjs
 ```
 
 The compiled binary is written to `target\release\dynopill.exe`.

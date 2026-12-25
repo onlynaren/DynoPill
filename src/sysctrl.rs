@@ -1,15 +1,13 @@
 //! Lightweight native Windows controls:
 //! - Real master volume (Core Audio COM vtable, sub-ms, zero external crates)
 //! - Real laptop brightness (debounced WMI background thread)
-//! - Connected Bluetooth device discovery (async PowerShell query)
+//! - Connected Bluetooth device discovery (native SetupAPI query)
 //! - Shelf file-path persistence (%LOCALAPPDATA%\DynoPill\shelf.txt — never clipboard text)
 //! - Native dark mode for Win32 popup menus (uxtheme ordinals 135/136)
 use super::*;
 use std::{
     ffi::c_void,
-    os::windows::process::CommandExt,
     path::PathBuf,
-    process::Command,
     sync::{
         Mutex,
         atomic::{AtomicI32, Ordering},
@@ -17,7 +15,6 @@ use std::{
 };
 
 pub const WM_SYS_REFRESH: u32 = WM_APP + 3;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static BT_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 static BT_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -28,7 +25,7 @@ static BRIGHT_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 // ---------------- Dark popup menus (Windows 10 1903+ / Windows 11) ----------------
 
 pub unsafe fn enable_dark_menus() {
-    let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+    let lib = LoadLibraryExW(wide("uxtheme.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
     if lib.is_null() {
         return;
     }
@@ -52,7 +49,7 @@ thread_local! {
 
 fn dwm_set_attr() -> Option<DwmSetAttr> {
     *DWM_FN.get_or_init(|| unsafe {
-        let lib = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+        let lib = LoadLibraryExW(wide("dwmapi.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
         if lib.is_null() {
             return None;
         }
@@ -136,7 +133,7 @@ static GP_API: std::sync::OnceLock<Option<GpApi>> = std::sync::OnceLock::new();
 fn gp() -> Option<&'static GpApi> {
     GP_API
         .get_or_init(|| unsafe {
-            let lib = LoadLibraryW(wide("gdiplus.dll").as_ptr());
+            let lib = LoadLibraryExW(wide("gdiplus.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if lib.is_null() {
                 return None;
             }
@@ -525,8 +522,6 @@ pub struct SysMetrics {
     pub disk_used_pct: u32,
     pub battery_pct: Option<u8>,
     pub charging: bool,
-    pub uptime_h: u64,
-    pub uptime_m: u64,
 }
 
 pub struct MemoryApp {
@@ -615,7 +610,7 @@ fn memory_snapshot_ranks_at_most_five_running_apps() {
 pub unsafe fn system_snapshot() -> SysMetrics {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::System::SystemInformation::{
-        GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+        GlobalMemoryStatusEx, MEMORYSTATUSEX,
     };
 
     let mut mem = MEMORYSTATUSEX {
@@ -656,7 +651,6 @@ pub unsafe fn system_snapshot() -> SysMetrics {
         (None, false)
     };
 
-    let mins = GetTickCount64() / 60_000;
     SysMetrics {
         ram_pct,
         ram_used_gb,
@@ -666,8 +660,6 @@ pub unsafe fn system_snapshot() -> SysMetrics {
         disk_used_pct,
         battery_pct,
         charging,
-        uptime_h: mins / 60,
-        uptime_m: mins % 60,
     }
 }
 
@@ -784,65 +776,178 @@ pub fn brightness_cached() -> i32 {
     if a >= 0 { a } else { 60 }
 }
 
+fn native_brightness(target: Option<i32>) -> Option<i32> {
+    use windows::{
+        Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+        },
+        Win32::System::Variant::{VARIANT, VT_BSTR, VT_UI1, VT_UI4},
+        Win32::System::Wmi::{
+            IWbemClassObject, IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
+            WBEM_INFINITE, WbemLocator,
+        },
+        core::{BSTR, w},
+    };
+    const RPC_C_AUTHN_WINNT: u32 = 10;
+    const RPC_C_AUTHZ_NONE: u32 = 0;
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = init.is_ok();
+        let result = (|| -> Option<i32> {
+            let locator: IWbemLocator =
+                CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let services = locator
+                .ConnectServer(
+                    &BSTR::from("ROOT\\WMI"),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    &BSTR::new(),
+                    0,
+                    &BSTR::new(),
+                    None,
+                )
+                .ok()?;
+            let _ = CoSetProxyBlanket(
+                &services,
+                RPC_C_AUTHN_WINNT,
+                RPC_C_AUTHZ_NONE,
+                None,
+                RPC_C_AUTHN_LEVEL_CALL,
+                RPC_C_IMP_LEVEL_IMPERSONATE,
+                None,
+                EOAC_NONE,
+            );
+            let query = if target.is_some() {
+                "SELECT * FROM WmiMonitorBrightnessMethods"
+            } else {
+                "SELECT * FROM WmiMonitorBrightness"
+            };
+            let enumerator = services
+                .ExecQuery(
+                    &BSTR::from("WQL"),
+                    &BSTR::from(query),
+                    WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+                    None,
+                )
+                .ok()?;
+            let mut objects: [Option<IWbemClassObject>; 1] = [None];
+            let mut returned = 0u32;
+            while enumerator
+                .Next(WBEM_INFINITE, &mut objects, &mut returned)
+                .is_ok()
+                && returned > 0
+            {
+                let Some(obj) = objects[0].take() else {
+                    continue;
+                };
+                if let Some(level) = target {
+                    let level = level.clamp(0, 100);
+                    let mut path_var = VARIANT::default();
+                    obj.Get(w!("__PATH"), 0, &mut path_var, None, None).ok()?;
+                    if path_var.Anonymous.Anonymous.vt != VT_BSTR {
+                        continue;
+                    }
+                    let path_str = (*path_var.Anonymous.Anonymous.Anonymous.bstrVal).clone();
+                    let mut class_obj = None;
+                    services
+                        .GetObject(
+                            &BSTR::from("WmiMonitorBrightnessMethods"),
+                            Default::default(),
+                            None,
+                            Some(&mut class_obj),
+                            None,
+                        )
+                        .ok()?;
+                    let class_obj = class_obj?;
+                    let mut in_def = None;
+                    class_obj
+                        .GetMethod(w!("WmiSetBrightness"), 0, &mut in_def, std::ptr::null_mut())
+                        .ok()?;
+                    let in_params = in_def?.SpawnInstance(0).ok()?;
+                    let timeout = VARIANT::from(0u32);
+                    let brightness = VARIANT::from(level as u8);
+                    in_params.Put(w!("Timeout"), 0, &timeout, VT_UI4.0 as i32).ok()?;
+                    in_params
+                        .Put(w!("Brightness"), 0, &brightness, VT_UI1.0 as i32)
+                        .ok()?;
+                    services
+                        .ExecMethod(
+                            &path_str,
+                            &BSTR::from("WmiSetBrightness"),
+                            Default::default(),
+                            None,
+                            &in_params,
+                            None,
+                            None,
+                        )
+                        .ok()?;
+                    return Some(level);
+                } else {
+                    let mut active = VARIANT::default();
+                    if obj.Get(w!("Active"), 0, &mut active, None, None).is_ok()
+                        && bool::try_from(&active).unwrap_or(false)
+                    {
+                        let mut cur = VARIANT::default();
+                        if obj
+                            .Get(w!("CurrentBrightness"), 0, &mut cur, None, None)
+                            .is_ok()
+                        {
+                            if let Ok(v) = u32::try_from(&cur) {
+                                return Some((v as i32).clamp(0, 100));
+                            }
+                            if let Ok(v) = i32::try_from(&cur) {
+                                return Some(v.clamp(0, 100));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        })();
+        if need_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
 pub fn refresh_brightness(panel: HWND) {
+    brightness_worker(panel);
+}
+
+pub fn set_brightness(pct: i32, panel: HWND) {
+    BRIGHT_TARGET.store(pct.clamp(0, 100), Ordering::SeqCst);
+    brightness_worker(panel);
+}
+
+fn brightness_worker(panel: HWND) {
     if BRIGHT_BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     let hwnd = panel as usize;
     std::thread::spawn(move || {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(o) = out
-            && o.status.success()
-            && let Ok(v) = String::from_utf8_lossy(&o.stdout).trim().parse::<i32>()
-            && BRIGHT_TARGET.load(Ordering::Relaxed) < 0
-        {
-            BRIGHT_ACTUAL.store(v.clamp(0, 100), Ordering::Relaxed);
-        }
-        BRIGHT_BUSY.store(false, Ordering::SeqCst);
-        unsafe {
-            PostMessageW(hwnd as HWND, WM_SYS_REFRESH, 0, 0);
-        }
-    });
-}
-
-pub fn set_brightness(pct: i32, _panel: HWND) {
-    let v = pct.clamp(0, 100);
-    BRIGHT_ACTUAL.store(v, Ordering::Relaxed);
-    BRIGHT_TARGET.store(v, Ordering::Relaxed);
-    if BRIGHT_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(move || {
-        // Debounce 320ms so smooth slider scrubbing triggers ONE single WMI call
-        std::thread::sleep(std::time::Duration::from_millis(320));
         loop {
-            let target = BRIGHT_TARGET.swap(-1, Ordering::SeqCst);
-            if target < 0 {
+            let mut target = BRIGHT_TARGET.load(Ordering::SeqCst);
+            if target >= 0 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                target = BRIGHT_TARGET.load(Ordering::SeqCst);
+            }
+            if let Some(level) = native_brightness((target >= 0).then_some(target))
+                .or_else(|| (target >= 0).then(|| native_brightness(None)).flatten())
+            {
+                BRIGHT_ACTUAL.store(level, Ordering::Relaxed);
+            }
+            if target >= 0 {
+                let _ = BRIGHT_TARGET.compare_exchange(target, -1, Ordering::SeqCst, Ordering::SeqCst);
+            }
+            BRIGHT_BUSY.store(false, Ordering::SeqCst);
+            unsafe { PostMessageW(hwnd as HWND, WM_SYS_REFRESH, 0, 0); }
+            if BRIGHT_TARGET.load(Ordering::SeqCst) < 0 || BRIGHT_BUSY.swap(true, Ordering::SeqCst) {
                 break;
             }
-            let cmd = format!(
-                "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout=0; Brightness={target}}} | Out-Null }}"
-            );
-            let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &cmd])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            if BRIGHT_TARGET.load(Ordering::SeqCst) < 0 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(160));
         }
-        BRIGHT_BUSY.store(false, Ordering::SeqCst);
     });
 }
 
@@ -856,6 +961,78 @@ pub fn bt_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn native_bluetooth() -> std::io::Result<Vec<String>> {
+    use windows_sys::Win32::Devices::{DeviceAndDriverInstallation::*, Properties::*};
+    const BLUETOOTH: GUID = GUID::from_u128(0xe0cbf06c_cd8b_4647_bb8a_263b43f0f974);
+    const CONNECTED: DEVPROPKEY = DEVPROPKEY {
+        fmtid: GUID::from_u128(0x83da6326_97a6_4088_9453_a1923f573b29),
+        pid: 15,
+    };
+    let mut names = Vec::new();
+    unsafe {
+        let devices = SetupDiGetClassDevsW(&BLUETOOTH, null(), null_mut(), DIGCF_PRESENT);
+        if devices == INVALID_HANDLE_VALUE as _ {
+            return Err(std::io::Error::last_os_error());
+        }
+        for index in 0.. {
+            let mut device = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(devices, index, &mut device) == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_NO_MORE_ITEMS as i32) {
+                    SetupDiDestroyDeviceInfoList(devices);
+                    return Err(error);
+                }
+                break;
+            }
+            let mut property_type = 0;
+            let mut connected = 0u8;
+            if SetupDiGetDevicePropertyW(devices, &device, &CONNECTED, &mut property_type,
+                &mut connected, 1, null_mut(), 0) == 0 || property_type != DEVPROP_TYPE_BOOLEAN || connected == 0 {
+                continue;
+            }
+            let mut name = [0u16; 512];
+            if SetupDiGetDevicePropertyW(devices, &device, &DEVPKEY_Device_FriendlyName,
+                &mut property_type, name.as_mut_ptr().cast(), std::mem::size_of_val(&name) as u32,
+                null_mut(), 0) == 0 || property_type != DEVPROP_TYPE_STRING {
+                continue;
+            }
+            let end = name.iter().position(|unit| *unit == 0).unwrap_or(name.len());
+            let name = String::from_utf16_lossy(&name[..end]);
+            let lower = name.to_lowercase();
+            if !name.is_empty() && !["enumerator","adapter","radio","bluetooth device","le generic",
+                "avrcp","rfcomm","service","protocol","network","tdi","hid"].iter().any(|word| lower.contains(word))
+                && !names.contains(&name)
+            {
+                names.push(name);
+                if names.len() == 3 { break; }
+            }
+        }
+        SetupDiDestroyDeviceInfoList(devices);
+    }
+    Ok(names)
+}
+
+#[test]
+#[ignore = "Requires interactive Windows hardware"]
+fn native_controls_on_this_pc() {
+    let devices = native_bluetooth().expect("Native Bluetooth enumeration");
+    println!("Native Bluetooth query found {} connected device(s)", devices.len());
+    let original = native_brightness(None).expect("Active WMI brightness provider");
+    let target = if original <= 95 { original + 5 } else { original - 5 };
+    let applied = native_brightness(Some(target));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let observed = native_brightness(None);
+    let restored = native_brightness(Some(original));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert_eq!(restored, Some(original), "Could not restore original brightness");
+    assert_eq!(native_brightness(None), Some(original));
+    assert_eq!(applied, Some(target));
+    assert_ne!(observed, Some(original), "Brightness did not change");
+}
+
 pub fn refresh_bt(panel: HWND, force: bool) {
     if !force && BT_CACHE.lock().map(|c| c.is_some()).unwrap_or(false) {
         return;
@@ -865,26 +1042,9 @@ pub fn refresh_bt(panel: HWND, force: bool) {
     }
     let hwnd = panel as usize;
     std::thread::spawn(move || {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -and $_.FriendlyName -notmatch 'Enumerator|Adapter|Radio|Bluetooth Device|LE Generic|Avrcp|RFCOMM|Service|Protocol|Network|TDI|HID' -and ((Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue).Data -eq $true) } | Select-Object -ExpandProperty FriendlyName -Unique | Select-Object -First 3",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let list = match out {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Ok(mut c) = BT_CACHE.lock() {
+        if let Ok(list) = native_bluetooth()
+            && let Ok(mut c) = BT_CACHE.lock()
+        {
             *c = Some(list);
         }
         BT_BUSY.store(false, Ordering::SeqCst);

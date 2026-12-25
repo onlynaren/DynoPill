@@ -1,6 +1,6 @@
 use std::{env,path::PathBuf,process::Command};
 fn main(){
-    for file in ["settings.cs","theme.xaml","assets/dynopill.ico","assets/dynopill.rc"]{
+    for file in ["settings.cs","windows-services.cs","theme.xaml","assets/dynopill.ico","assets/dynopill.rc"]{
         println!("cargo:rerun-if-changed={file}");
     }
     let framework=PathBuf::from(env::var_os("WINDIR").unwrap()).join(r"Microsoft.NET\Framework64\v4.0.30319");
@@ -10,7 +10,7 @@ fn main(){
     for dll in ["PresentationCore","PresentationFramework","WindowsBase"]{
         c.arg(format!("/r:{}",framework.join("WPF").join(format!("{dll}.dll")).display()));
     }
-    assert!(c.arg(format!("/out:{}",out.display())).arg("settings.cs").status().unwrap().success());
+    assert!(c.arg(format!("/out:{}",out.display())).args(["settings.cs","windows-services.cs"]).status().unwrap().success());
 
     let resource = out.with_file_name("dynopill.res");
     let status = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

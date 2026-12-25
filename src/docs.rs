@@ -193,89 +193,93 @@ fn unique_target(input: &Path, new_ext: &str) -> PathBuf {
     first
 }
 
-fn ps_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-fn run_word_com(input: &Path, output: &Path, to_pdf: bool) -> Result<(), String> {
-    let in_s = ps_quote(&input.to_string_lossy());
-    let out_s = ps_quote(&output.to_string_lossy());
-    let action = if to_pdf {
-        format!("$doc.ExportAsFixedFormat({out_s}, 17)")
-    } else {
-        format!("$doc.SaveAs2({out_s}, 16)")
-    };
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
-         $w = New-Object -ComObject Word.Application; \
-         try {{ \
-           $w.Visible = $false; \
-           $w.DisplayAlerts = 0; \
-           $w.ScreenUpdating = $false; \
-           try {{ $w.Options.CheckSpellingAsYouType = $false; $w.Options.CheckGrammarAsYouType = $false; $w.Options.BackgroundSave = $false }} catch {{ }}; \
-           $doc = $w.Documents.Open({in_s}, $false, $true, $false); \
-           try {{ {action} }} finally {{ $doc.Close($false) }} \
-         }} finally {{ \
-           try {{ $w.Quit($false) }} catch {{ }}; \
-           [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($w) \
-         }}"
-    );
-    let out = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &script,
-        ])
+fn run_word(input: &Path, output: &Path, mode: &str) -> Result<(), String> {
+    let args = format!("{mode}|{}|{}", input.display(), output.display());
+    // Run Word COM in a short-lived child so .NET CLR never stays resident in dynopill.exe.
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"))?;
+    let status = Command::new(exe)
+        .args(["--word", &args])
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "Microsoft Word conversion failed".into()
-        } else {
-            err.lines().next().unwrap_or("Word error").into()
-        });
+        .status()
+        .map_err(|e| format!("Failed to start Word helper: {e}"))?;
+    let code = status.code().unwrap_or(-1);
+    match code {
+        0 if output.is_file() => Ok(()),
+        0 => Err("Word finished without producing a file".into()),
+        error => Err(format!("Microsoft Word conversion failed ({:08X})", error as u32)),
     }
-    if !output.is_file() {
-        return Err("Converter finished without producing a file".into());
-    }
-    Ok(())
 }
 
-fn run_libreoffice(input: &Path, output: &Path, to_pdf: bool) -> Result<(), String> {
+fn can_fallback_to_lo(output: &Path) -> bool {
+    if libreoffice_path().is_none() {
+        return false;
+    }
+    match std::fs::metadata(output) {
+        Ok(m) if m.len() == 0 => {
+            let _ = std::fs::remove_file(output);
+            true
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+#[test]
+#[ignore = "Requires a desktop session with Microsoft Word installed"]
+fn word_automation_round_trip() {
+    let folder = std::env::temp_dir().join(format!("dynopill-word-test-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("original.rtf");
+    let pdf = folder.join("converted.pdf");
+    let doc = folder.join("converted.docx");
+    let md = folder.join("converted.md");
+    let result = (|| -> Result<(), String> {
+        std::fs::write(&source, br"{\rtf1\ansi DynoPill conversion test.\par Second paragraph.}")
+            .map_err(|error| error.to_string())?;
+        run_word(&source, &pdf, "pdf")?;
+        if !std::fs::read(&pdf).map_err(|error| error.to_string())?.starts_with(b"%PDF-") {
+            return Err("Missing PDF signature".into());
+        }
+        run_word(&pdf, &doc, "docx")?;
+        if !std::fs::read(&doc).map_err(|error| error.to_string())?.starts_with(b"PK") {
+            return Err("Missing DOCX signature".into());
+        }
+        run_word(&pdf, &md, "md")?;
+        if !std::fs::read_to_string(&md).map_err(|error| error.to_string())?.contains("DynoPill conversion test.") {
+            return Err("Expected text was missing from Markdown".into());
+        }
+        Ok(())
+    })();
+    for path in [&source, &pdf, &doc, &md] {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_dir(folder);
+    result.unwrap();
+}
+
+fn run_soffice(input: &Path, output: &Path, args: &[&str], prefix: &str, fail_msg: &str) -> Result<(), String> {
     let soffice = libreoffice_path()
-        .ok_or_else(|| "LibreOffice not found".to_string())?;
+        .ok_or_else(|| "Install Microsoft Word or LibreOffice".to_string())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_dir = std::env::temp_dir().join(format!("dynopill-conv-{stamp}"));
-    let profile_dir = std::env::temp_dir().join("dynopill-lo-profile");
+    let tmp_dir = std::env::temp_dir().join(format!("{prefix}-{stamp}"));
+    let profile_dir = settings::data_dir()
+        .map(|d| d.join("lo-profile"))
+        .unwrap_or_else(|| tmp_dir.join("profile"));
+    let input_abs = std::path::absolute(input).unwrap_or_else(|_| input.to_path_buf());
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Temp folder error: {e}"))?;
-    let profile_url = format!(
-        "file:///{}",
-        profile_dir.to_string_lossy().replace('\\', "/")
-    );
-    let mut cmd = Command::new(soffice);
-    cmd.arg(format!("-env:UserInstallation={profile_url}"))
-        .args(["--headless", "--norestore", "--nologo"]);
-    if !to_pdf {
-        cmd.arg("--infilter=writer_pdf_import")
-            .args(["--convert-to", "docx:MS Word 2007 XML"]);
-    } else {
-        cmd.args(["--convert-to", "pdf"]);
-    }
-    cmd.arg("--outdir")
+    let profile_url = format!("file:///{}", profile_dir.to_string_lossy().replace('\\', "/"));
+    let res = Command::new(soffice)
+        .arg(format!("-env:UserInstallation={profile_url}"))
+        .args(["--headless", "--norestore", "--nologo"])
+        .args(args)
+        .arg("--outdir")
         .arg(&tmp_dir)
-        .arg(input)
-        .creation_flags(CREATE_NO_WINDOW);
-    let res = cmd.output();
+        .arg(&input_abs)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
     let result = match res {
         Ok(out) if out.status.success() => {
             let produced = std::fs::read_dir(&tmp_dir)
@@ -296,15 +300,24 @@ fn run_libreoffice(input: &Path, output: &Path, to_pdf: bool) -> Result<(), Stri
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(if err.is_empty() {
-                "LibreOffice conversion failed".into()
+                fail_msg.into()
             } else {
-                err.lines().next().unwrap_or("LibreOffice error").into()
+                err.lines().next().unwrap_or(fail_msg).into()
             })
         }
         Err(e) => Err(format!("Failed to start LibreOffice: {e}")),
     };
     let _ = std::fs::remove_dir_all(&tmp_dir);
     result
+}
+
+fn run_libreoffice(input: &Path, output: &Path, to_pdf: bool) -> Result<(), String> {
+    let args: &[&str] = if to_pdf {
+        &["--convert-to", "pdf"]
+    } else {
+        &["--infilter=writer_pdf_import", "--convert-to", "docx:MS Word 2007 XML"]
+    };
+    run_soffice(input, output, args, "dynopill-conv", "LibreOffice conversion failed")
 }
 
 pub unsafe fn start_convert(input: PathBuf, to_pdf: bool) {
@@ -362,7 +375,10 @@ pub unsafe fn start_convert(input: PathBuf, to_pdf: bool) {
     let panel = PANEL.get() as usize;
     std::thread::spawn(move || {
         let res = match engine {
-            Engine::Word => run_word_com(&input, &output, to_pdf),
+            Engine::Word => run_word(&input, &output, if to_pdf { "pdf" } else { "docx" }).or_else(|error| {
+                if !can_fallback_to_lo(&output) { Err(error) }
+                else { run_libreoffice(&input, &output, to_pdf) }
+            }),
             Engine::LibreOffice => run_libreoffice(&input, &output, to_pdf),
         };
         let msg = match res {
@@ -390,96 +406,14 @@ pub unsafe fn open_editor() {
     }
 }
 
-fn run_word_pdf_to_md(input: &Path, output: &Path) -> Result<(), String> {
-    let in_s = ps_quote(&input.to_string_lossy());
-    let out_s = ps_quote(&output.to_string_lossy());
-    let script = format!(
-        "$ErrorActionPreference = 'Stop'; \
-         $w = New-Object -ComObject Word.Application; \
-         $sb = New-Object System.Text.StringBuilder; \
-         try {{ \
-           $w.Visible = $false; \
-           $w.DisplayAlerts = 0; \
-           $w.ScreenUpdating = $false; \
-           try {{ $w.Options.CheckSpellingAsYouType = $false; $w.Options.CheckGrammarAsYouType = $false; $w.Options.Pagination = $false }} catch {{ }}; \
-           $doc = $w.Documents.Open({in_s}, $false, $true, $false); \
-           try {{ \
-             $all = $doc.Content.Text; \
-             foreach ($raw in ($all -split \"[\\r\\n]+\")) {{ \
-               $txt = ($raw -replace \"\\a\", '').Trim(); \
-               if (-not $txt) {{ continue }}; \
-               [void]$sb.AppendLine($txt + \"`n\") \
-             }} \
-           }} finally {{ $doc.Close($false) }} \
-         }} finally {{ \
-           try {{ $w.Quit($false) }} catch {{ }}; \
-           [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($w) \
-         }}; \
-         [System.IO.File]::WriteAllText({out_s}, $sb.ToString(), (New-Object System.Text.UTF8Encoding($false)))"
-    );
-    let out = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &script,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "PDF to .md failed".into()
-        } else {
-            err.lines().next().unwrap_or("Word error").into()
-        });
-    }
-    if !output.is_file() {
-        return Err("Converter finished without producing a .md file".into());
-    }
-    Ok(())
-}
-
 fn run_lo_pdf_to_md(input: &Path, output: &Path) -> Result<(), String> {
-    let soffice = libreoffice_path().ok_or_else(|| "Install Microsoft Word or LibreOffice".to_string())?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_dir = std::env::temp_dir().join(format!("dynopill-md-{stamp}"));
-    let profile_dir = std::env::temp_dir().join("dynopill-lo-profile");
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Temp folder error: {e}"))?;
-    let profile_url = format!("file:///{}", profile_dir.to_string_lossy().replace('\\', "/"));
-    let res = Command::new(soffice)
-        .arg(format!("-env:UserInstallation={profile_url}"))
-        .args(["--headless", "--norestore", "--nologo", "--infilter=writer_pdf_import", "--convert-to", "txt:Text (encoded):UTF8", "--outdir"])
-        .arg(&tmp_dir)
-        .arg(input)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let result = match res {
-        Ok(out) if out.status.success() => {
-            let produced = std::fs::read_dir(&tmp_dir)
-                .ok()
-                .and_then(|mut it| it.find_map(|e| e.ok().map(|e| e.path())))
-                .filter(|p| p.is_file());
-            match produced {
-                Some(p) => std::fs::read_to_string(&p)
-                    .and_then(|text| std::fs::write(output, text))
-                    .map_err(|e| format!("Could not save .md: {e}")),
-                None => Err("LibreOffice didn't produce text".into()),
-            }
-        }
-        Ok(_) => Err("LibreOffice PDF text extraction failed".into()),
-        Err(e) => Err(format!("Failed to start LibreOffice: {e}")),
-    };
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    result
+    run_soffice(
+        input,
+        output,
+        &["--infilter=writer_pdf_import", "--convert-to", "txt:Text (encoded):UTF8"],
+        "dynopill-md",
+        "LibreOffice PDF text extraction failed",
+    )
 }
 
 pub unsafe fn start_pdf_to_md(input: PathBuf) {
@@ -507,7 +441,10 @@ pub unsafe fn start_pdf_to_md(input: PathBuf) {
     let panel = PANEL.get() as usize;
     std::thread::spawn(move || {
         let res = match engine {
-            Engine::Word => run_word_pdf_to_md(&input, &output),
+            Engine::Word => run_word(&input, &output, "md").or_else(|error| {
+                if !can_fallback_to_lo(&output) { Err(error) }
+                else { run_lo_pdf_to_md(&input, &output) }
+            }),
             Engine::LibreOffice => run_lo_pdf_to_md(&input, &output),
         };
         let msg = match res {

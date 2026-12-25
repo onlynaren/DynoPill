@@ -12,6 +12,7 @@ thread_local! {static HOT:Cell<usize>=const{Cell::new(usize::MAX)};}
 fn slot(x: i32, width: i32) -> usize {
     (x * 7 / width.max(1)).clamp(0, 6) as usize
 }
+#[cfg(test)]
 pub unsafe fn reveal() {
     if PRIVATE.get() {
         return;

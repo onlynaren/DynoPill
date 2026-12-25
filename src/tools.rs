@@ -2,7 +2,6 @@ use super::*;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     System::{DataExchange::*, Power::*, RemoteDesktop::*, Threading::*},
-    UI::Controls::Dialogs::*,
 };
 pub struct Timer {
     pub label: String,
@@ -45,26 +44,6 @@ static SEQUENCE:Cell<u32>=const{Cell::new(0)};
 }
 fn prefs() -> Option<PathBuf> {
     Some(settings::data_dir()?.join("settings.txt"))
-}
-fn store() {
-    if let Some(p) = prefs() {
-        let _ = std::fs::create_dir_all(p.parent().unwrap());
-        let _ = std::fs::write(
-            p,
-            format!(
-                "{} {} {} {} {} {} {} {}\n{}",
-                POS.get(),
-                ALPHA.get(),
-                DELAY.get(),
-                DURATION.get(),
-                ENABLE_HOVER.get(),
-                desktop::SCREEN.get(),
-                desktop::SCALE.get(),
-                desktop::ACCENT.get(),
-                EXCLUDE.with_borrow(|v| v.join("\n"))
-            ),
-        );
-    }
 }
 pub unsafe fn init(h: HWND) {
     SESSION.set(WTSRegisterSessionNotification(h, 0) != 0);
@@ -224,50 +203,6 @@ pub unsafe fn valid(p: &[u16]) -> bool {
     }
     true
 }
-pub unsafe fn save_as() {
-    let Some(item) = current() else { return };
-    let (default, ext) = match &*item.value {
-        Content::Image(_) => ("Screenshot.png".into(), "png"),
-        Content::Text(_) => ("Note.txt".into(), "txt"),
-        Content::Path(p) => {
-            if !valid(p) || !path(p).is_file() {
-                STATUS.set("Select an available local file");
-                return;
-            }
-            (item.value.title(), "")
-        }
-    };
-    let mut buf = wide(&default);
-    buf.resize(32768, 0);
-    let extension = wide(ext);
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as _,
-        hwndOwner: PANEL.get(),
-        lpstrFile: buf.as_mut_ptr(),
-        nMaxFile: 32768,
-        lpstrDefExt: extension.as_ptr(),
-        Flags: OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_EXPLORER,
-        ..Default::default()
-    };
-    if GetSaveFileNameW(&mut ofn) == 0 || PRIVATE.get() {
-        return;
-    }
-    buf.truncate(buf.iter().position(|&c| c == 0).unwrap_or(32767) + 1);
-    let dest = path(&buf);
-    let mut parent = wide(&dest.parent().unwrap_or(&dest).to_string_lossy());
-    if parent.len() == 4 {
-        parent.insert(3, 92);
-    }
-    if !valid(&parent) {
-        STATUS.set("Choose a local folder");
-        return;
-    }
-    STATUS.set(if history::save(&item.value, &dest).is_ok() {
-        "Saved new copy"
-    } else {
-        "Save failed • choose a new name"
-    });
-}
 fn duration(d: Duration) -> String {
     let n = d.as_secs();
     if n<3600{return format!("{:02}:{:02}",n/60,n%60)}
@@ -339,36 +274,6 @@ pub unsafe fn pulse() {
         KillTimer(CLOCK.get(), 3);
     }
     refresh()
-}
-pub unsafe fn readings() -> String {
-    let mut m = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as _,
-        ..Default::default()
-    };
-    GlobalMemoryStatusEx(&mut m);
-    let mut power = SYSTEM_POWER_STATUS::default();
-    let battery = if GetSystemPowerStatus(&mut power) != 0 && power.BatteryLifePercent <= 100 {
-        format!(
-            "{}% {}",
-            power.BatteryLifePercent,
-            if power.ACLineStatus == 1 {
-                "AC"
-            } else {
-                "battery"
-            }
-        )
-    } else {
-        "No battery".into()
-    };
-    let mut free = 0;
-    GetDiskFreeSpaceExW(w!("C:\\"), &mut free, null_mut(), null_mut());
-    format!(
-        "RAM {}%   ·   C: {} GB free   ·   {}   ·   Up {}h",
-        m.dwMemoryLoad,
-        free / 1_000_000_000,
-        battery,
-        GetTickCount64() / 3600000
-    )
 }
 pub unsafe fn open(s: &str) {
     ShellExecuteW(

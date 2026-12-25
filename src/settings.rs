@@ -79,18 +79,45 @@ pub unsafe fn apply(h:HWND){
 pub unsafe fn launch(){
     let h=CLOCK.get();
     if PRIVATE.get(){return}
-    let args=format!("{}|{}|position={}|opacity={}|delay={}|expiry={}|hover={}|screen={}|scale={}|accent=#{:06X}",h as usize,desktop::screens().len(),POS.get(),ALPHA.get() as i32*100/255,DELAY.get(),DURATION.get()/60,ENABLE_HOVER.get() as i32,desktop::SCREEN.get(),desktop::SCALE.get(),accent());
     // Finish hiding the dashboard before Settings takes foreground focus.
     show(false);
-    if let Err(e)=managed(&args){MessageBoxW(h,wide(&e).as_ptr(),w!("Settings could not open"),MB_ICONERROR);}
+    let existing=FindWindowW(null(),w!("DynoPill Settings"));
+    if !existing.is_null(){SetForegroundWindow(existing);return;}
+    let args=format!("{}|{}|position={}|opacity={}|delay={}|expiry={}|hover={}|screen={}|scale={}|accent=#{:06X}",h as usize,desktop::screens().len(),POS.get(),ALPHA.get() as i32*100/255,DELAY.get(),DURATION.get()/60,ENABLE_HOVER.get() as i32,desktop::SCREEN.get(),desktop::SCALE.get(),accent());
+    let Ok(exe)=std::env::current_exe()else{return};
+    if let Err(e)=std::process::Command::new(exe).args(["--settings",&args]).spawn(){
+        MessageBoxW(h,wide(&e.to_string()).as_ptr(),w!("Settings could not open"),MB_ICONERROR);
+    }
+}
+pub fn run_settings_helper(args:&str){
+    unsafe{
+        if let Err(e)=managed(args){
+            MessageBoxW(null_mut(),wide(&e).as_ptr(),w!("Settings could not open"),MB_ICONERROR);
+            return;
+        }
+        // Keep helper alive only while the WPF window is open so CLR memory exits with it.
+        while !FindWindowW(null(),w!("DynoPill Settings")).is_null(){
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
 }
 unsafe fn managed(args:&str)->Result<(),String>{
-    static RUNTIME:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
-    let runtime=if let Some(r)=RUNTIME.get(){*r as *mut c_void}else{
+    execute_managed(w!("DynoPillSettings"),w!("Open"),args,true).map(|_|())
+}
+pub fn run_word_helper(args:&str)->i32{
+    windows_service(w!("ConvertWord"),args).unwrap_or(-1)
+}
+pub fn windows_service(method: *const u16, args: &str)->Result<i32,String>{
+    unsafe {execute_managed(w!("DynoPillWindowsServices"),method,args,false)}
+}
+unsafe fn execute_managed(class:*const u16,method:*const u16,args:&str,fonts:bool)->Result<i32,String>{
+    static RUNTIME:std::sync::Mutex<Option<usize>>=std::sync::Mutex::new(None);
+    let mut state=RUNTIME.lock().map_err(|_|"Windows runtime startup failed")?;
+    let runtime=if let Some(r)=*state{r as *mut c_void}else{
         let mut r=null_mut();
         let cls=GUID::from_u128(0x90f1a06e_7712_4762_86b5_7a5eba6bdb02);
         let iid=GUID::from_u128(0x90f1a06c_7712_4762_86b5_7a5eba6bdb02);
-        let lib=LoadLibraryW(w!("mscoree.dll"));
+        let lib=LoadLibraryExW(w!("mscoree.dll"),null_mut(),LOAD_LIBRARY_SEARCH_SYSTEM32);
         if lib.is_null(){return Err("Windows .NET Framework unavailable.".into())}
         let symbol=GetProcAddress(lib,c"CorBindToRuntimeEx".as_ptr().cast()).ok_or("Settings runtime unavailable")?;
         let bind:unsafe extern "system" fn(*const u16,*const u16,u32,*const GUID,*const GUID,*mut *mut c_void)->i32=std::mem::transmute(symbol);
@@ -98,28 +125,31 @@ unsafe fn managed(args:&str)->Result<(),String>{
         let table=*(r as *const *const usize);
         let start:unsafe extern "system" fn(*mut c_void)->i32=std::mem::transmute(*table.add(3));
         if start(r)<0{return Err("Settings runtime failed to start.".into())}
-        let _=RUNTIME.set(r as usize);r
+        *state=Some(r as usize);r
     };
-    let folder=data_dir().unwrap_or_else(|| std::env::temp_dir().join("DynoPill")).join("runtime/0.2-settings");
+    let folder=data_dir().ok_or("Local app data folder unavailable.")?.join("runtime/0.2-settings");
     std::fs::create_dir_all(&folder).map_err(|e|e.to_string())?;
     let bytes=include_bytes!(concat!(env!("OUT_DIR"),"/DynoPillSettings.dll"));
     use std::hash::{Hash,Hasher};
     let mut hash=std::collections::hash_map::DefaultHasher::new();bytes.hash(&mut hash);
     let path=folder.join(format!("DynoPillSettings-{:x}.dll",hash.finish()));
     if std::fs::read(&path).ok().as_deref()!=Some(bytes.as_slice()){std::fs::write(&path,bytes).map_err(|e|e.to_string())?;}
-    let font_folder = folder.join("fonts");
-    std::fs::create_dir_all(&font_folder).map_err(|e| e.to_string())?;
-    for (name, data) in sysctrl::BUNDLED_FONTS {
-        let font = font_folder.join(name);
-        if std::fs::read(&font).ok().as_deref() != Some(*data) {
-            std::fs::write(&font, data).map_err(|e| e.to_string())?;
+    if fonts {
+        let font_folder = folder.join("fonts");
+        std::fs::create_dir_all(&font_folder).map_err(|e| e.to_string())?;
+        for (name, data) in sysctrl::BUNDLED_FONTS {
+            let font = font_folder.join(name);
+            if std::fs::read(&font).ok().as_deref() != Some(*data) {
+                std::fs::write(&font, data).map_err(|e| e.to_string())?;
+            }
         }
     }
+    drop(state);
     let table=*(runtime as *const *const usize);
     let execute:unsafe extern "system" fn(*mut c_void,*const u16,*const u16,*const u16,*const u16,*mut u32)->i32=std::mem::transmute(*table.add(11));
     let mut result=0;
-    let hr=execute(runtime,wide(&path.to_string_lossy()).as_ptr(),w!("DynoPillSettings"),w!("Open"),wide(args).as_ptr(),&mut result);
-    if hr<0{Err(format!("Settings failed to load ({hr:08X})."))}else{Ok(())}
+    let hr=execute(runtime,wide(&path.to_string_lossy()).as_ptr(),class,method,wide(args).as_ptr(),&mut result);
+    if hr<0{Err(format!("Windows service failed to load ({hr:08X})."))}else{Ok(result as i32)}
 }
 pub fn time()->String{
     let mut buf=[0;96];
@@ -146,6 +176,33 @@ let mut pid=0;GetWindowThreadProcessId(win,&mut pid);
 assert_eq!(pid,std::process::id());
 PostMessageW(win,WM_CLOSE,0,0);
 }
+}
+
+#[test]
+#[ignore = "Opens a desktop Settings window"]
+fn settings_helper_process(){
+    let exe=std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("dynopill.exe");
+    let mut child=std::process::Command::new(exe).args(["--settings","0|1"]).spawn().unwrap();
+    let mut win=null_mut();
+    for _ in 0..40 {
+        unsafe{ win=FindWindowW(null(),w!("DynoPill Settings")); }
+        if !win.is_null(){break;}
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let mut pid=0;
+    let found=!win.is_null();
+    if found {
+        unsafe{
+            GetWindowThreadProcessId(win,&mut pid);
+            PostMessageW(win,WM_CLOSE,0,0);
+        }
+    } else {
+        let _=child.kill();
+    }
+    let status=child.wait().unwrap();
+    assert!(found,"Settings window did not open");
+    assert_ne!(pid,std::process::id(),"Settings ran in-process");
+    assert!(status.success());
 }
 
 pub fn visible_accent()->u32{

@@ -2,11 +2,78 @@ use super::*;
 use std::{rc::Rc, time::Instant};
 use windows_sys::Win32::System::{DataExchange::*, Memory::*};
 const LIMIT: usize = 32 * 1024 * 1024;
+#[derive(Clone)]
+pub struct TempImage(PathBuf);
+impl Drop for TempImage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+#[derive(Clone)]
+pub struct StoredImage {
+    pub width: i32,
+    pub height: i32,
+    pub len: usize,
+    file: Rc<TempImage>,
+}
+impl PartialEq for StoredImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.len == other.len
+            && (Rc::ptr_eq(&self.file, &other.file)
+                || matches!(
+                    (std::fs::read(&self.file.0), std::fs::read(&other.file.0)),
+                    (Ok(a), Ok(b)) if a == b
+                ))
+    }
+}
+fn cache_dir() -> Option<PathBuf> {
+    settings::data_dir().map(|dir| dir.join("cache"))
+}
+pub fn cleanup_stale_images() {
+    // DynoPill is single-instance, so any other pid's cached DIB is leftover from a crash/force-kill.
+    let prefix = "dynopill-clip-";
+    let mine = format!("dynopill-clip-{}-", std::process::id());
+    let Some(dir) = cache_dir() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(prefix) && name.ends_with(".dib") && !name.starts_with(&mine) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+impl StoredImage {
+    pub fn from_dib(bytes: Vec<u8>) -> Option<Self> {
+        use std::io::Write;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if bytes.len() < 40 {
+            return None;
+        }
+        let dir = cache_dir()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("dynopill-clip-{}-{seq}.dib", std::process::id()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
+        file.write_all(&bytes).ok()?;
+        Some(Self {
+            width: number(&bytes, 4),
+            height: number(&bytes, 8),
+            len: bytes.len(),
+            file: Rc::new(TempImage(path)),
+        })
+    }
+    pub fn load(&self) -> Option<Vec<u8>> {
+        std::fs::read(&self.file.0).ok()
+    }
+}
 #[derive(Clone, PartialEq)]
 pub enum Content {
     Path(Vec<u16>),
     Text(String),
-    Image(Vec<u8>),
+    Image(StoredImage),
 }
 #[derive(Clone)]
 pub struct Item {
@@ -27,17 +94,17 @@ impl Content {
                 .take(120)
                 .map(|c| if c.is_control() { ' ' } else { c })
                 .collect(),
-            Self::Image(b) => format!(
+            Self::Image(img) => format!(
                 "Screenshot   {} × {}",
-                number(b, 4),
-                number(b, 8).unsigned_abs()
+                img.width,
+                img.height.unsigned_abs()
             ),
         }
     }
     fn bytes(&self) -> usize {
         match self {
             Self::Text(s) => s.len(),
-            Self::Image(b) => b.len(),
+            Self::Image(img) => img.len,
             _ => 0,
         }
     }
@@ -364,14 +431,14 @@ unsafe fn read() -> Option<Content> {
         let format = RegisterClipboardFormatW(wide(name).as_ptr());
         if format != 0
             && IsClipboardFormatAvailable(format) != 0
-            && let Some(image) = bytes(format).and_then(|b| normalize_png(&b))
+            && let Some(image) = bytes(format).and_then(|b| normalize_png(&b)).and_then(StoredImage::from_dib)
         {
             return Some(Content::Image(image));
         }
     }
     for format in [CF_DIBV5, CF_DIB].map(u32::from) {
         if IsClipboardFormatAvailable(format) != 0
-            && let Some(image) = bytes(format).and_then(normalize_dib)
+            && let Some(image) = bytes(format).and_then(normalize_dib).and_then(StoredImage::from_dib)
         {
             return Some(Content::Image(image));
         }
@@ -402,7 +469,11 @@ pub unsafe fn capture(h: HWND) -> Option<Content> {
 pub unsafe fn copy(h: HWND, v: &Content) -> bool {
     let tmp: Vec<u8>;
     let (fmt, b): (u32, &[u8]) = match v {
-        Content::Image(b) => (u32::from(CF_DIB), b),
+        Content::Image(img) => {
+            let Some(bytes) = img.load() else { return false };
+            tmp = bytes;
+            (u32::from(CF_DIB), &tmp)
+        }
         Content::Text(s) => {
             tmp = wide(s).into_iter().flat_map(u16::to_le_bytes).collect();
             (u32::from(CF_UNICODETEXT), &tmp)
@@ -475,6 +546,7 @@ pub unsafe fn preview(dc: HDC, b: &[u8], r: RECT) {
         SetStretchBltMode(dc, previous_mode);
     }
 }
+#[cfg(test)]
 pub fn save(v: &Content, dest: &std::path::Path) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::fs::File::create_new(dest)?;
@@ -483,8 +555,9 @@ pub fn save(v: &Content, dest: &std::path::Path) -> std::io::Result<()> {
             std::io::copy(&mut std::fs::File::open(path(p))?, &mut out)?;
         }
         Content::Text(s) => out.write_all(s.as_bytes())?,
-        Content::Image(b) => {
-            let (w, h) = (number(b, 4) as usize, number(b, 8));
+        Content::Image(img) => {
+            let b = img.load().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "cached screenshot missing"))?;
+            let (w, h) = (number(&b, 4) as usize, number(&b, 8));
             let mut pixels = Vec::new();
             for y in 0..h.unsigned_abs() as usize {
                 let row = if h > 0 { h as usize - 1 - y } else { y };
@@ -550,7 +623,7 @@ fn dib_export() {
     let f = std::env::temp_dir().join(format!("island-{}-{}.png", std::process::id(), unsafe {
         GetTickCount64()
     }));
-    save(&Content::Image(b), &f).unwrap();
+    save(&Content::Image(StoredImage::from_dib(b).unwrap()), &f).unwrap();
     let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&f).unwrap()))
         .read_info()
         .unwrap();

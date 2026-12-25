@@ -52,6 +52,7 @@ thread_local! {
     static TOAST: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
     static MORPH_SNAP: Cell<Option<(HDC, HBITMAP, HGDIOBJ, i32, i32)>> = const { Cell::new(None) };
     static IMAGE_PREVIEW: RefCell<Option<std::rc::Rc<Content>>> = const { RefCell::new(None) };
+    static PREVIEW_CACHE: RefCell<Option<(history::StoredImage, Vec<u8>)>> = const { RefCell::new(None) };
     static CLIP_QUERY: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     static CLIP_SEARCH: Cell<bool> = const { Cell::new(false) };
     static PAUSE_MENU: Cell<bool> = const { Cell::new(false) };
@@ -349,12 +350,16 @@ pub fn showing_home() -> bool {
     active() && TAB.get() == Tab::Home
 }
 
+fn clear_image_preview() {
+    IMAGE_PREVIEW.set(None);
+    PREVIEW_CACHE.set(None);
+}
 pub unsafe fn toggle_image_preview() {
     if CLIP_SEARCH.get() || PAUSE_MENU.get() || ITEM_MENU.with_borrow(Option::is_some) {
         return;
     }
     if IMAGE_PREVIEW.with_borrow(Option::is_some) {
-        IMAGE_PREVIEW.set(None);
+        clear_image_preview();
         layout(PANEL.get(), false);
         refresh();
         return;
@@ -382,7 +387,7 @@ pub unsafe fn dismiss_expired_preview() {
         HISTORY.with_borrow(|history| !history.list.iter().any(|item| std::rc::Rc::ptr_eq(&item.value, image)))
     }));
     if expired {
-        IMAGE_PREVIEW.set(None);
+        clear_image_preview();
         layout(PANEL.get(), false);
     }
 }
@@ -481,7 +486,7 @@ pub unsafe fn open_tab(tab: Tab) {
     CLIP_SEARCH.set(false);
     OPEN.set(true);
     PEEK.set(false);
-    IMAGE_PREVIEW.set(None);
+    clear_image_preview();
     docs::OPEN.set(tab == Tab::Docs);
     incoming::reset();
     let panel = PANEL.get();
@@ -527,7 +532,7 @@ pub unsafe fn close() {
     HOT_TAB.set(usize::MAX);
     HOT_COL_ROW.set((usize::MAX, usize::MAX));
     SLIDER_DRAG.set(DragSlider::None);
-    IMAGE_PREVIEW.set(None);
+    clear_image_preview();
     CLIP_QUERY.with_borrow_mut(Vec::clear);
     CLIP_SEARCH.set(false);
     reset_clip_scroll();
@@ -734,7 +739,7 @@ pub unsafe fn receive(drop: HDROP) {
 
 pub unsafe fn click(h: HWND, x_px: i32, y_px: i32) {
     if IMAGE_PREVIEW.with_borrow(Option::is_some) {
-        IMAGE_PREVIEW.set(None);
+        clear_image_preview();
         layout(h, false);
         InvalidateRect(h, null(), 0);
         return;
@@ -1706,16 +1711,25 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 }
             }
             IMAGE_PREVIEW.with_borrow(|preview| {
-                    if let Some(Content::Image(b)) = preview.as_deref() {
-                        rrect(14, 54, 606, 376, 16.0, argb(255, 8, 8, 10), Some(argb(40, 255, 255, 255)));
-                        let preview_rect = RECT { left: px(22), top: px(62), right: px(598), bottom: px(350) };
-                        history::preview(dc, b, preview_rect);
-                        SelectObject(dc, f_sub_sm);
-                        SetTextColor(dc, bgr(165, 165, 174));
-                        let mut rc = RECT { left: px(22), right: px(598), top: px(350), bottom: px(374) };
-                        let mut cw = wide("Space or click to close");
-                        DrawTextW(dc, cw.as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    }
+                    PREVIEW_CACHE.with_borrow_mut(|cache| {
+                        let Some(Content::Image(img)) = preview.as_deref() else {
+                            *cache = None;
+                            return;
+                        };
+                        if !cache.as_ref().is_some_and(|(k, _)| k == img) {
+                            *cache = img.load().map(|b| (img.clone(), b));
+                        }
+                        if let Some((_, b)) = cache.as_ref() {
+                            rrect(14, 54, 606, 376, 16.0, argb(255, 8, 8, 10), Some(argb(40, 255, 255, 255)));
+                            let preview_rect = RECT { left: px(22), top: px(62), right: px(598), bottom: px(350) };
+                            history::preview(dc, b, preview_rect);
+                            SelectObject(dc, f_sub_sm);
+                            SetTextColor(dc, bgr(165, 165, 174));
+                            let mut rc = RECT { left: px(22), right: px(598), top: px(350), bottom: px(374) };
+                            let mut cw = wide("Space or click to close");
+                            DrawTextW(dc, cw.as_mut_ptr(), -1, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                        }
+                    });
             });
         }
         Tab::Timer => {

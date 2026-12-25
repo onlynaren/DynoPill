@@ -8,7 +8,7 @@ use windows::{
     Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
 };
 use windows_sys::Win32::{
-    NetworkManagement::IpHelper::*, System::Threading::GetSystemTimes, UI::Accessibility::*,
+    UI::Accessibility::*,
 };
 type Response = (String, Option<String>, Option<Vec<u8>>);
 #[derive(Clone, Copy, Default)]
@@ -289,69 +289,6 @@ pub unsafe fn poll() {
         ARTWORK.set(artwork);
         refresh()
     }
-}
-pub unsafe fn agent_windows() -> Vec<(HWND, String)> {
-    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> i32 {
-        if IsWindowVisible(h) != 0
-            && let Some(s) = source(h)
-            && matches!(
-                s.as_str(),
-                "claude.exe" | "codex.exe" | "antigravity.exe" | "opencode.exe"
-            )
-        {
-            let v = &mut *(l as *mut Vec<(HWND, String)>);
-            v.push((h, s));
-            return (v.len() < 20) as i32;
-        }
-        1
-    }
-    let mut results = Vec::new();
-    EnumWindows(
-        Some(add),
-        (&mut results as *mut Vec<(HWND, String)>) as isize,
-    );
-    results
-}
-pub unsafe fn system_rate() -> String {
-    fn value(t: FILETIME) -> u64 {
-        ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
-    }
-    let (mut i, mut k, mut u) = (
-        FILETIME::default(),
-        FILETIME::default(),
-        FILETIME::default(),
-    );
-    if GetSystemTimes(&mut i, &mut k, &mut u) == 0 {
-        return String::new();
-    }
-    let idle = value(i);
-    let total = value(k) + value(u);
-    let mut table = null_mut();
-    let mut bytes = 0;
-    if GetIfTable2(&mut table) == 0 {
-        for row in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
-        {
-            if row.Type != 24 {
-                bytes += row.InOctets + row.OutOctets;
-            }
-        }
-        FreeMibTable(table.cast());
-    }
-    let now = Instant::now();
-    let Some((a, b, c, t)) = LAST.get() else {
-        LAST.set(Some((idle, total, bytes, now)));
-        return "Sampling…".into();
-    };
-    let seconds = t.elapsed().as_secs_f64();
-    if seconds >= 0.8 {
-        LAST.set(Some((idle, total, bytes, now)));
-    }
-    let cpu = 100.0 * (1.0 - idle.saturating_sub(a) as f64 / total.saturating_sub(b).max(1) as f64);
-    format!(
-        "CPU {:.0}%  ·  I/O {:.1} MB/s",
-        cpu.max(0.),
-        bytes.saturating_sub(c) as f64 / seconds.max(0.01) / 1e6
-    )
 }
 thread_local! {
 pub static SCREEN:Cell<usize>=const{Cell::new(0)};
