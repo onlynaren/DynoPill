@@ -219,6 +219,10 @@ fn command(action: i32, chosen: Option<String>, artwork: bool) -> windows::core:
     let info = session.GetPlaybackInfo().ok();
     let playing = info.as_ref().and_then(|p| p.PlaybackStatus().ok())
         == Some(windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+    if action == 60 && !playing {
+        PLAYBACK.set(Playback::default());
+        return Ok(("Nothing playing".into(), None, None));
+    }
     let mut state = Playback { playing, ..Default::default() };
     if let Ok(t) = session.GetTimelineProperties()
         && let (Ok(pos), Ok(end)) = (t.Position(), t.EndTime())
@@ -268,7 +272,14 @@ pub unsafe fn media(action: i32) {
             RoUninitialize();
             text
         });
-        let _ = tx.send((result.unwrap_or_else(|_| ("Nothing playing".into(), None, None)),PLAYBACK.get()));
+        let (payload, state) = match result {
+            Ok(p) => (p, PLAYBACK.get()),
+            Err(_) => {
+                PLAYBACK.set(Playback::default());
+                (("Nothing playing".into(), None, None), Playback::default())
+            }
+        };
+        let _ = tx.send((payload, state));
     });
     SetTimer(CLOCK.get(), 6, 200, None);
     InvalidateRect(PANEL.get(),null(),0);
