@@ -17,17 +17,17 @@ A lightweight, **100% offline** dynamic island for Windows built in Rust. Pure-b
 ## Features
 
 - **Collapsed Pill & System Alerts** — expands smoothly on hover with spring-tuned pop notifications for **Caps Lock**, **Mute / Unmute**, **Volume**, **Brightness**, **Wi-Fi On / Off**, **Airplane Mode**, **Charger connect/remove**, **Battery 40% / 100%**, **Bluetooth**, and **Word / PDF / Markdown ready**. Displays a live countdown ring while a timer runs and pulsing monochrome bars while media plays.
-- **Home** — compact clock & date card, Now Playing controls with artwork, Volume (**click `Output` to cycle speakers ↔ Bluetooth earbuds**), Brightness (direct Rust WMI — no `.NET`), and Bluetooth (connected + paired devices via native SetupAPI with circular Refresh & Bluetooth Settings buttons).
+- **Home** — compact 4-card row (`Clock`, `Now Playing` with artwork, `Controls` for Volume & direct-WMI Brightness, and `Bluetooth`) in a neutral charcoal palette. **Bluetooth** scans nearby devices, lets you connect/disconnect/pair inline, and prioritizes **connected → paired → most connected → recently connected** devices (saved locally in `bt_history.tsv`).
 - **Clipboard & Shelf** — two-column view with translucent count badges, highlighted newest copy, rounded `24×24` screenshot thumbnails cached under `%LOCALAPPDATA%\DynoPill\cache\` (low RAM, auto-cleaned on startup), drag-and-drop **Shelf**, and a **macOS Spotlight** search bar with embedded `×` clear button and vector Undo arrow. Press `Space` while hovering an image for Quick Look preview.
-- **Documents Converter** — offline **Word → PDF**, **PDF → Word**, and **PDF → `.md`** saved next to the original file, with a compact inline `RECENT` chip strip and LibreOffice fallback. Word COM automation runs in a short-lived `--word` child process so `.NET` never stays resident in memory.
+- **Documents Converter** — offline **Word → PDF**, **PDF → Word**, and **PDF → `.md`** saved next to the original file, with a compact inline `RECENT` chip strip, ClearType Fluent icons, and LibreOffice fallback. Word COM automation runs in a short-lived `--word` child process so `.NET` never stays resident in memory.
 - **Timer** — compact `222 px` layout (idle and active) with optional name input, `5 / 15 / 25 min` presets, custom stepper, macOS amber-glass `Start` button, stopwatch, and glowing countdown ring.
 - **System Controls** — compact `2×2` dashboard showing **Memory** (click for top apps), **Storage (`C:`)**, **Battery**, and **Network** speed with live sparkline.
-- **Drag-Near-Notch** — dragging a file from Explorer near the pill reveals **Clipboard / Shelf** (with live count badge) and **Doc Converter** drop zones without false triggers from ordinary clicks.
-- **Low-RAM Native Architecture** — main `dynopill.exe` never loads the `.NET` CLR. Brightness uses direct Rust WMI, Bluetooth uses native SetupAPI, Settings runs in a separate `--settings` child process that exits when closed, and Word conversions run in a short-lived `--word` child process.
+- **Hover-Peek Notch & Drag-Near-Notch** — rounded pill hover highlights with crisp ClearType Fluent icons, plus automatic **Clipboard / Shelf** (with live count badge) and **Doc Converter** drop zones when dragging files from Explorer. The dashboard closes immediately when you move your mouse off it, even while scanning Bluetooth in the background.
+- **Low-RAM Native Architecture** — main `dynopill.exe` never loads the `.NET` CLR. Brightness uses direct Rust WMI, Bluetooth uses native WinRT/SetupAPI, Settings runs in a separate `--settings` child process that exits when closed, and Word conversions run in a short-lived `--word` child process.
 - **Click-Through & Privacy** — press `Ctrl + Space` to toggle hover/click-through behind the notch. Press `Ctrl + Alt + P` (or use the tray menu) to pause tracking and clear in-memory items.
 
 <p align="center">
-  <img src="assets/github/showcase.png" alt="DynoPill v0.2.4 tabs showcase" width="920" />
+  <img src="assets/github/showcase.png" alt="DynoPill Clipboard, Documents, Timer, and System tabs" width="920" />
 </p>
 
 ## Shortcuts
