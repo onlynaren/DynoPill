@@ -2,7 +2,7 @@ use super::*;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
 pub const PANEL_W: i32 = 620;
-pub fn panel_height()->i32 {match TAB.get(){Tab::Home=>200,Tab::Clipboard if IMAGE_PREVIEW.with_borrow(Option::is_some)=>388,Tab::Clipboard=>288,Tab::Timer=>222,Tab::Docs=>254,Tab::System if MEMORY_OPEN.get()=>316,_=>222}}
+pub fn panel_height()->i32 {match TAB.get(){Tab::Home if compact_home()=>146,Tab::Home=>200,Tab::Clipboard if IMAGE_PREVIEW.with_borrow(Option::is_some)=>388,Tab::Clipboard=>288,Tab::Timer=>222,Tab::Docs=>254,Tab::System if MEMORY_OPEN.get()=>316,_=>222}}
 pub fn panel_dpi(base:i32,width:i32)->i32{
     let menu_width = settings::number("menu_width", 100, 85, 125);
     (base * 570 * menu_width / (PANEL_W * 100)).min((width - 16) * 96 / PANEL_W).max(1)
@@ -25,11 +25,11 @@ enum DragSlider {
 }
 
 const TABS: [(Tab, &str, &str, i32, i32, i32, i32); 5] = [
-    (Tab::Home, "\u{E80F}", "Home", 16, 18, 56, 24),
-    (Tab::Clipboard, "\u{E77F}", "Clipboard", 74, 18, 70, 24),
-    (Tab::Docs, "\u{E8A5}", "Documents", 146, 18, 82, 24),
-    (Tab::Timer, "\u{E916}", "Timer", 230, 18, 54, 24),
-    (Tab::System, "\u{E9D9}", "System", 286, 18, 62, 24),
+    (Tab::Home, "\u{E80F}", "Home", 17, 19, 42, 22),
+    (Tab::Clipboard, "\u{E77F}", "Clipboard", 60, 19, 58, 22),
+    (Tab::Docs, "\u{E8A5}", "Documents", 119, 19, 65, 22),
+    (Tab::Timer, "\u{E916}", "Timer", 185, 19, 40, 22),
+    (Tab::System, "\u{E9D9}", "System", 226, 19, 48, 22),
 ];
 
 thread_local! {
@@ -512,6 +512,7 @@ pub unsafe fn open_tab(tab: Tab) {
         desktop::media(60);
         sysctrl::refresh_brightness(panel);
         sysctrl::refresh_bt(panel, false);
+        if compact_home(){sysctrl::discover_bluetooth(panel);}
     }
 }
 
@@ -713,6 +714,10 @@ pub unsafe fn wheel(delta: i16) {
             InvalidateRect(h, null(), 0);
         }
         Tab::Home => {
+            if scroll_compact_bluetooth(x,y,step){
+                InvalidateRect(h,null(),0);
+                return;
+            }
             let max=cards().iter().map(|c|c.row+c.height).max().unwrap_or(2).saturating_sub(2);
             if max>0{SCROLL.set((SCROLL.get()+step as i32).clamp(0,max));}
             else if let Some(card)=at(x,y){match card.id{
@@ -1410,31 +1415,23 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
     let old_font = SelectObject(dc, f_body);
 
     // ---- Single-row inline pill tab switcher (1:1 sliding pill) ----
-    rrect(13, 15, 351, 45, 15.0, argb(255, 29, 29, 32), Some(argb(26, 255, 255, 255)));
+    rrect(15, 17, 276, 43, 13.0, argb(255, 29, 29, 32), Some(argb(26, 255, 255, 255)));
     let active_tab = TAB.get();
     let (pill_x, pill_w) = pill_position(active_tab, std::time::Instant::now());
     if let Some(a) = aa.as_ref() {
-        a.fill_round_rect(pxf(pill_x), pxf(17.0), pxf(pill_w), pxf(26.0), pxf(13.0), argb(255, 51, 51, 56));
-        a.stroke_round_rect(pxf(pill_x), pxf(17.0), pxf(pill_w), pxf(26.0), pxf(13.0), 1.0, argb(40, 255, 255, 255));
+        a.fill_round_rect(pxf(pill_x), pxf(19.0), pxf(pill_w), pxf(22.0), pxf(11.0), argb(255, 51, 51, 56));
+        a.stroke_round_rect(pxf(pill_x), pxf(19.0), pxf(pill_w), pxf(22.0), pxf(11.0), 1.0, argb(40, 255, 255, 255));
     }
-    for (i, (tab, glyph, label, tx, ty, tw, th)) in TABS.iter().enumerate() {
+    for (i, (tab, _, label, tx, ty, tw, th)) in TABS.iter().enumerate() {
         let is_active = *tab == active_tab;
         let is_hot = HOT_TAB.get() == i;
         if !is_active && is_hot && TAB_SLIDE.get().is_none() {
-            rrect(*tx, *ty, tx + tw, ty + th, 14.0, argb(255, 26, 26, 30), None);
+            rrect(*tx, *ty, tx + tw, ty + th, 11.0, argb(255, 26, 26, 30), None);
         }
-        let icon_fg = if is_active { bgr(255, 255, 255) } else { bgr(162, 162, 170) };
-        let text_fg = if is_active { bgr(255, 255, 255) } else { bgr(162, 162, 170) };
-
-        SelectObject(dc, f_icon_sm);
-        SetTextColor(dc, icon_fg);
-        let mut r_g = RECT { left: px(*tx + 4), right: px(*tx + 20), top: px(*ty), bottom: px(ty + th) };
-        let mut gw = wide(glyph);
-        DrawTextW(dc, gw.as_mut_ptr(), -1, &mut r_g, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
+        let text_fg = if is_active || is_hot {0xffffff}else{bgr(190,190,198)};
         SelectObject(dc, f_tab);
         SetTextColor(dc, text_fg);
-        let mut r_l = RECT { left: px(*tx + 18), right: px(tx + tw - 2), top: px(*ty), bottom: px(ty + th) };
+        let mut r_l = RECT { left: px(*tx), right: px(tx + tw), top: px(*ty), bottom: px(ty + th) };
         let mut lw = wide(label);
         DrawTextW(dc, lw.as_mut_ptr(), -1, &mut r_l, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -1465,7 +1462,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
         a.fill_round_rect(pxf(523.8), pxf(27.5), pxf(2.2), pxf(5.0), pxf(1.0), c_bat_outline);
         if show_bolt {
             let f_bolt = CreateFontW(
-                -px(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0,
+                -px(11), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
                 icon_face.as_ptr(),
             );
             let ob = SelectObject(dc, f_bolt);
@@ -2216,8 +2213,8 @@ fn tabs_hit_test() {
     assert_eq!(tab_at(35, 30), 0); // Home
     assert_eq!(tab_at(105, 30), 1); // Clipboard
     assert_eq!(tab_at(170, 30), 2); // Docs
-    assert_eq!(tab_at(230, 30), 3); // Timer
-    assert_eq!(tab_at(310, 30), 4); // System
+    assert_eq!(tab_at(200, 30), 3); // Timer
+    assert_eq!(tab_at(250, 30), 4); // System
     assert_eq!(tab_at(450, 30), usize::MAX);
 }
 

@@ -43,27 +43,33 @@ pub unsafe fn activate(h: HWND, x: i32) {
 }
 pub unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
     let px = |v: i32| v * desktop::dpi(h) / 96;
-    let font = |size: i32, name| CreateFontW(-px(size), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0, name);
-    let icons = font(19, w!("Segoe MDL2 Assets"));
+    let font = |size: i32, name| CreateFontW(-px(size), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0, name);
+    let icon_face = wide(sysctrl::icon_font_name());
+    let icons = font(19, icon_face.as_ptr());
     let labels = sysctrl::menu_text_font(desktop::dpi(h), 11, 500, &wide(sysctrl::ui_font_name()));
+    let aa = sysctrl::AaCanvas::new(dc);
     let old = SelectObject(dc, icons);
-    let brush = CreateSolidBrush(0x292929);
+    let brush = CreateSolidBrush(0x383333);
     for (i, (icon, label)) in BUTTONS.iter().enumerate() {
         let left = r.right * i as i32 / 7;
         let right = r.right * (i as i32 + 1) / 7;
         let hot = HOT.get() == i;
         if hot {
-            let box_rect = RECT {
-                left: left + px(2),
-                right: right - px(2),
-                top: px(3),
-                bottom: r.bottom - px(6),
-            };
-            FillRect(dc, &box_rect, brush);
+            let bx = left + px(if i == 0 { 6 } else { 2 });
+            let br = right - px(if i == 6 { 6 } else { 2 });
+            let bt = px(5);
+            let bb = r.bottom - px(5);
+            if let Some(a) = aa.as_ref() {
+                a.fill_round_rect(bx as f32, bt as f32, (br - bx) as f32, (bb - bt) as f32, px(12) as f32, 0xff33_3338);
+                a.stroke_round_rect(bx as f32, bt as f32, (br - bx) as f32, (bb - bt) as f32, px(12) as f32, 1.0, 0x28ff_ffff);
+            } else {
+                let box_rect = RECT { left: bx, right: br, top: bt, bottom: bb };
+                FillRect(dc, &box_rect, brush);
+            }
         }
         for (text, f, top, bottom, color) in [
-            (*icon, icons, 4, 34, 0xffffff),
-            (*label, labels, 32, 51, 0xc9c9c9),
+            (*icon, icons, 6, 30, 0xffffff),
+            (*label, labels, 31, 49, 0xc9c9c9),
         ] {
             SelectObject(dc, f);
             SetTextColor(dc, if hot { settings::visible_accent() } else { color });

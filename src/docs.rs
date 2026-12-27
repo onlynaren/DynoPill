@@ -619,19 +619,21 @@ pub unsafe fn draw_offset(h: HWND, dc: HDC, _rect: RECT, ox: i32, oy: i32) {
     let mut old_origin = POINT::default();
     SetWindowOrgEx(dc, -px(ox), -px(oy), &mut old_origin);
     let rect = RECT { left: 0, top: 0, right: px(560), bottom: px(248) };
-    let mkfont = |size: i32, weight: i32, name| {
-        CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0, name)
+    let mkfont = |size: i32, weight: i32, name: *const u16| {
+        CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0, name)
     };
-    let icon_font = mkfont(20, 400, w!("Segoe MDL2 Assets"));
-    let title_font = mkfont(15, 600, w!("Segoe UI"));
-    let sub_font = mkfont(10, 400, w!("Segoe UI"));
-    let status_font = mkfont(11, 400, w!("Segoe UI"));
-    let label_font = mkfont(10, 600, w!("Segoe UI"));
-    let tile_font = mkfont(10, 400, w!("Segoe UI"));
+    let icon_face = wide(sysctrl::icon_font_name());
+    let ui_face = wide(sysctrl::ui_font_name());
+    let icon_font = mkfont(20, 400, icon_face.as_ptr());
+    let title_font = mkfont(15, 600, ui_face.as_ptr());
+    let sub_font = mkfont(10, 400, ui_face.as_ptr());
+    let status_font = mkfont(11, 400, ui_face.as_ptr());
+    let label_font = mkfont(10, 600, ui_face.as_ptr());
+    let tile_font = mkfont(10, 400, ui_face.as_ptr());
 
-    let card_brush = CreateSolidBrush(0x161618);
-    let card_hot_brush = CreateSolidBrush(0x232327);
-    let card_pen = CreatePen(PS_SOLID as i32, 1, 0x2E2E32);
+    let card_brush = CreateSolidBrush(0x181616);
+    let card_hot_brush = CreateSolidBrush(0x272323);
+    let card_pen = CreatePen(PS_SOLID as i32, 1, 0x322E2E);
     let card_hot_pen = CreatePen(PS_SOLID as i32, 1, settings::visible_accent());
     let btn_brush = CreateSolidBrush(0x1C1C1F);
     let badge_pdf = CreateSolidBrush(0x291E8A); // RGB(138,30,41) deep crimson-ish in BGR

@@ -799,7 +799,7 @@ unsafe fn paint_contents(h: HWND, dc: HDC, rect: RECT) {
                 let s = |v: i32| v * dpi / 96;
                 // Crisp anti-aliased native Fluent/MDL2 lightning bolt glyph
                 let icon_font = CreateFontW(
-                    -13 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0,
+                    -13 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY as u32, 0,
                     wide(sysctrl::icon_font_name()).as_ptr(),
                 );
                 let oi = SelectObject(dc, icon_font);

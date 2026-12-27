@@ -1,4 +1,20 @@
 thread_local! {static SCROLL:Cell<i32>=const{Cell::new(0)};}
+thread_local! {static BT_SCROLL:Cell<usize>=const{Cell::new(0)};}
+const COMPACT_CARDS: [i32; 4] = [15,165,315,465];
+
+fn scroll_compact_bluetooth(x:i32,y:i32,step:isize)->bool{
+    if !compact_home() || !(465..605).contains(&x) || !(81..131).contains(&y){return false}
+    let (devices,_)=sysctrl::nearby_bluetooth();
+    BT_SCROLL.set(BT_SCROLL.get().saturating_add_signed(step).min(devices.len().saturating_sub(2)));
+    true
+}
+
+fn compact_home() -> bool {
+    matches!(settings::order().as_str(),"01234"|"01243") &&
+        [2,2,1,1,2].into_iter().enumerate().all(|(id,height)|
+            settings::number(&format!("w{id}"),3,2,12)==3 &&
+            settings::number(&format!("h{id}"),height,1,2)==height)
+}
 #[derive(Clone,Copy,Debug)]
 struct Card{id:usize,x:i32,row:i32,width:i32,height:i32}
 impl Card{
@@ -40,9 +56,39 @@ fn at(x:i32,y:i32)->Option<Card>{
     cards().into_iter().find(|c|x>=c.x&&x<c.x+c.width&&y>=c.top()&&y<c.bottom())
 }
 fn slider_value(id:usize,x:i32)->i32{
+    if compact_home(){return ((x-325)*100/120).clamp(0,100)}
     cards().into_iter().find(|c|c.id==id).map_or(0,|c|c.slider(x))
 }
 unsafe fn click_home(h:HWND,x:i32,y:i32){
+    if compact_home() {
+        if !(54..131).contains(&y) {return}
+        match x {
+            15..155=>open_tab(Tab::Timer),
+            217..278 if (102..126).contains(&y)=>desktop::media(61+((x-217)/20).min(2)),
+            165..305=>desktop::media(60),
+            325..341 if (82..99).contains(&y)=>{if let Some(m)=sysctrl::toggle_mute(){VOL_MUTED.set(m)}},
+            325..=445 if (82..99).contains(&y)=>{
+                let value=slider_value(2,x);
+                sysctrl::set_volume(value);VOL_PCT.set(value);VOL_MUTED.set(false);
+                SLIDER_DRAG.set(DragSlider::Volume);
+            }
+            325..=445 if (103..120).contains(&y)=>{
+                sysctrl::set_brightness(slider_value(3,x),h);
+                SLIDER_DRAG.set(DragSlider::Brightness);
+            }
+            549..599 if (61..81).contains(&y)=>{BT_SCROLL.set(0);sysctrl::discover_bluetooth(h)},
+            471..599 if (81..121).contains(&y) && (y - 81) % 20 < 18 =>{
+                let (devices,_)=sysctrl::nearby_bluetooth();
+                let offset=BT_SCROLL.get().min(devices.len().saturating_sub(2));
+                if let Some(device)=devices.into_iter().nth(offset+((y-81)/20) as usize){
+                    sysctrl::pair_bluetooth(device,h);
+                }
+            }
+            _=>{}
+        }
+        InvalidateRect(h,null(),0);
+        return;
+    }
     let Some(c)=at(x,y)else{return};
     let dy=y-(c.top()+c.bottom())/2;
     match c.id{
@@ -69,6 +115,10 @@ unsafe fn click_home(h:HWND,x:i32,y:i32){
     InvalidateRect(h,null(),0);
 }
 unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i32,i32,i32,i32,f32),accent:u32,track:u32,white:u32){
+    if compact_home(){
+        draw_compact_home(dc,dpi,aa,glass);
+        return;
+    }
     let px=|n:i32|n*dpi/96;
     let saved=SaveDC(dc);
     IntersectClipRect(dc,0,px(52),px(620),px(185));
@@ -176,6 +226,77 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
         a.fill_round_rect(px(610) as f32,px(52+133*SCROLL.get()/rows) as f32,px(3) as f32,px(266/rows) as f32,1.0,accent);
     }
     RestoreDC(dc,saved);
+}
+
+unsafe fn draw_compact_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i32,i32,i32,i32,f32)){
+    let px=|v:i32|v*dpi/96;
+    let paint=|value:&str,x:i32,y:i32,w:i32,h:i32,size:i32,color:u32,flags:u32,icon:bool|{
+        let face=wide(if icon{sysctrl::icon_font_name()}else{sysctrl::ui_font_name()});
+        let font=if icon{sysctrl::ui_font(dpi,size,400,&face)}
+            else{sysctrl::menu_text_font(dpi,size,if size>=10{600}else{400},&face)};
+        let old=SelectObject(dc,font);
+        SetTextColor(dc,color);
+        let mut rect=RECT{left:px(x),top:px(y),right:px(x+w),bottom:px(y+h)};
+        DrawTextW(dc,wide(value).as_mut_ptr(),-1,&mut rect,
+            flags|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        SelectObject(dc,old);DeleteObject(font);
+    };
+    let fill=|x,y,w,h,r,color|if let Some(a)=aa{
+        let f=|v:i32|v as f32*dpi as f32/96.;
+        a.fill_round_rect(f(x),f(y),f(w),f(h),f(r),color);
+    };
+    let foreground=0xffffff;
+    let muted=bgr(170,170,178);
+    let connected_fg=bgr(100,224,157);
+    for (x,title) in COMPACT_CARDS.into_iter().zip(["Clock","Now Playing","Controls","Bluetooth"]){
+        glass(x,54,x+140,131,11.);
+        paint(title,x+10,62,120,16,10,foreground,DT_LEFT,false);
+    }
+    paint(&settings::time(),23,80,124,29,20,foreground,DT_CENTER,false);
+    paint(&settings::date(),23,109,124,15,9,muted,DT_CENTER,false);
+    fill(175,83,37,37,7,0xff26262a);
+    if !desktop::draw_artwork(dc,RECT{left:px(175),top:px(83),right:px(212),bottom:px(120)}){
+        paint("\u{E8D6}",175,83,37,37,17,muted,DT_CENTER,true);
+    }
+    let title=desktop::track();
+    let (name,artist)=title.split_once("   ·   ").unwrap_or((title.as_str(),""));
+    paint(if name.is_empty(){"Nothing playing"}else{name},218,80,80,14,9,foreground,DT_LEFT,false);
+    paint(artist,218,94,80,12,8,muted,DT_LEFT,false);
+    for (i,glyph) in ["\u{E892}",if desktop::playback().2{"\u{E769}"}else{"\u{E768}"},"\u{E893}"].into_iter().enumerate(){
+        paint(glyph,217+i as i32*20,103,20,20,11,foreground,DT_CENTER,true);
+    }
+    for (y,value,glyph) in [
+        (82,VOL_PCT.get(),if VOL_MUTED.get(){"\u{E74F}"}else{"\u{E767}"}),
+        (104,sysctrl::brightness_cached(),"\u{E706}"),
+    ]{
+        fill(325,y,120,16,8,0xff333338);
+        let width=120*value.clamp(0,100)/100;
+        if width>0{fill(325,y,width,16,8,0xfff5f5f7);}
+        paint(glyph,327,y,14,16,9,if width>=16{bgr(29,29,32)}else{foreground},DT_CENTER,true);
+    }
+    let (devices,hint)=sysctrl::nearby_bluetooth();
+    fill(549,62,49,17,8,0x28ffffff);
+    paint("Refresh",549,62,49,17,8,foreground,DT_CENTER,false);
+    if devices.is_empty(){
+        paint(hint,476,91,118,18,9,muted,DT_LEFT,false);
+    }
+    let offset=BT_SCROLL.get().min(devices.len().saturating_sub(2));
+    for (index,name) in devices.iter().skip(offset).take(2).enumerate(){
+        let y=81+index as i32*20;
+        fill(472,y,126,18,6,if name.connected{0x2464e09d}else{0x16ffffff});
+        paint("\u{E702}",475,y,14,18,9,if name.connected{connected_fg}else{muted},DT_CENTER,true);
+        paint(&name.name,490,y,57,18,9,foreground,DT_LEFT,false);
+        let (action,color)=if name.connected{("Disconnect",connected_fg)}
+            else if name.paired{("Connect",bgr(167,209,255))}
+            else{("Pair",bgr(167,209,255))};
+        paint(action,550,y,44,18,8,color,DT_RIGHT,false);
+    }
+    if !devices.is_empty() && hint!="Select a device" {
+        paint(hint,476,120,118,11,8,muted,DT_LEFT,false);
+    } else if devices.len()>2 {
+        paint(&format!("{}–{} of {} · Scroll",offset+1,(offset+2).min(devices.len()),devices.len()),
+            476,120,118,11,8,muted,DT_LEFT,false);
+    }
 }
 #[test]fn grid_matches_defaults(){
     assert_eq!(cards().len(),5);

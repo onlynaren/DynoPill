@@ -915,7 +915,7 @@ fn native_brightness(target: Option<i32>) -> Option<i32> {
             CoSetProxyBlanket, CoUninitialize, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
             RPC_C_IMP_LEVEL_IMPERSONATE,
         },
-        Win32::System::Variant::{VARIANT, VT_BSTR, VT_UI1, VT_UI4},
+        Win32::System::Variant::{VARIANT, VT_BSTR},
         Win32::System::Wmi::{
             IWbemClassObject, IWbemLocator, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
             WBEM_INFINITE, WbemLocator,
@@ -998,11 +998,11 @@ fn native_brightness(target: Option<i32>) -> Option<i32> {
                         .GetMethod(w!("WmiSetBrightness"), 0, &mut in_def, std::ptr::null_mut())
                         .ok()?;
                     let in_params = in_def?.SpawnInstance(0).ok()?;
-                    let timeout = VARIANT::from(0u32);
+                    let timeout = VARIANT::from(0i32);
                     let brightness = VARIANT::from(level as u8);
-                    in_params.Put(w!("Timeout"), 0, &timeout, VT_UI4.0 as i32).ok()?;
+                    in_params.Put(w!("Timeout"), 0, &timeout, 0).ok()?;
                     in_params
-                        .Put(w!("Brightness"), 0, &brightness, VT_UI1.0 as i32)
+                        .Put(w!("Brightness"), 0, &brightness, 0)
                         .ok()?;
                     services
                         .ExecMethod(
@@ -1091,6 +1091,328 @@ pub fn bt_devices() -> Vec<String> {
         .ok()
         .and_then(|c| c.clone())
         .unwrap_or_default()
+}
+
+#[derive(Clone)]
+pub struct NearbyBluetooth {
+    pub name: String,
+    id: windows::core::HSTRING,
+    pub paired: bool,
+    pub connected: bool,
+    container: Option<windows::core::GUID>,
+}
+
+static NEARBY_BT: Mutex<Vec<NearbyBluetooth>> = Mutex::new(Vec::new());
+static BT_HINT: Mutex<&'static str> = Mutex::new("Refresh to scan");
+static BT_STATS: Mutex<Option<std::collections::HashMap<String, (u32, u64)>>> = Mutex::new(None);
+static BT_DISCOVERING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BT_PAIRING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn nearby_bluetooth() -> (Vec<NearbyBluetooth>, &'static str) {
+    (NEARBY_BT.lock().map(|devices|devices.clone()).unwrap_or_default(),
+        BT_HINT.lock().map(|text|*text).unwrap_or("Bluetooth unavailable"))
+}
+
+fn bluetooth_winrt<T>(action: impl FnOnce()->windows::core::Result<T>) -> windows::core::Result<T> {
+    use windows::Win32::System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED};
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED)?; }
+    let result=action();
+    unsafe { RoUninitialize(); }
+    result
+}
+
+fn bt_stats_path() -> Option<std::path::PathBuf> {
+    settings::data_dir().map(|dir| dir.join("bt_history.tsv"))
+}
+
+fn parse_bt_stats(text: &str) -> std::collections::HashMap<String, (u32, u64)> {
+    let mut map = std::collections::HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(c), Some(t), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let (Ok(count), Ok(ts)) = (c.parse::<u32>(), t.parse::<u64>()) else { continue };
+        if !name.is_empty() {
+            map.insert(name.to_lowercase(), (count, ts));
+        }
+    }
+    map
+}
+
+fn format_bt_stats(map: &std::collections::HashMap<String, (u32, u64)>) -> String {
+    let mut rows: Vec<_> = map.iter().collect();
+    rows.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| b.1.1.cmp(&a.1.1)));
+    rows.into_iter()
+        .take(64)
+        .map(|(name, (count, ts))| format!("{count}\t{ts}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn bt_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn load_bt_stats() -> std::collections::HashMap<String, (u32, u64)> {
+    if let Ok(mut guard) = BT_STATS.lock() {
+        if let Some(ref cached) = *guard {
+            return cached.clone();
+        }
+        let loaded = bt_stats_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|text| parse_bt_stats(&text))
+            .unwrap_or_default();
+        *guard = Some(loaded.clone());
+        return loaded;
+    }
+    std::collections::HashMap::new()
+}
+
+fn record_bt_connected(names: &[String], bump_count: bool) {
+    if names.is_empty() {
+        return;
+    }
+    let now = bt_now_secs();
+    let mut snapshot = None;
+    if let Ok(mut guard) = BT_STATS.lock() {
+        let map = guard.get_or_insert_with(|| {
+            bt_stats_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|text| parse_bt_stats(&text))
+                .unwrap_or_default()
+        });
+        for raw in names {
+            let key = raw.trim().replace(['\t', '\r', '\n'], " ").to_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            let entry = map.entry(key).or_insert((0, 0));
+            if bump_count || entry.0 == 0 {
+                entry.0 = entry.0.saturating_add(1);
+            }
+            entry.1 = now;
+        }
+        snapshot = Some(format_bt_stats(map));
+    }
+    if let (Some(path), Some(data)) = (bt_stats_path(), snapshot) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, data);
+    }
+}
+
+fn sort_nearby_bluetooth(nearby: &mut [NearbyBluetooth], stats: &std::collections::HashMap<String, (u32, u64)>) {
+    nearby.sort_by(|a, b| {
+        let (ac, at) = stats.get(&a.name.to_lowercase()).copied().unwrap_or((0, 0));
+        let (bc, bt) = stats.get(&b.name.to_lowercase()).copied().unwrap_or((0, 0));
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| bc.cmp(&ac))
+            .then_with(|| bt.cmp(&at))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+fn discover_nearby() -> windows::core::Result<Vec<NearbyBluetooth>> {
+    use windows::{Devices::Enumeration::{DeviceInformation,DeviceInformationKind},core::HSTRING};
+    let selector=HSTRING::from(concat!(
+        "(System.Devices.Aep.ProtocolId:={e0cbf06c-cd8b-4647-bb8a-263b43f0f974}",
+        " OR System.Devices.Aep.ProtocolId:={bb7bb05e-5972-42b5-94fc-76eaa7084d49})",
+        " AND (System.Devices.Aep.IsPresent:=System.StructuredQueryType.Boolean#True",
+        " OR System.Devices.Aep.IsConnected:=System.StructuredQueryType.Boolean#True)"
+    ));
+    use windows::{Devices::Enumeration::{DeviceInformationUpdate,DeviceWatcher},Foundation::TypedEventHandler};
+    let container_key=HSTRING::from("System.Devices.Aep.ContainerId");
+    let connected_key=HSTRING::from("System.Devices.Aep.IsConnected");
+    let properties=windows_collections::IIterable::from(vec![container_key.clone(),connected_key.clone()]);
+    let watcher=DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(
+        &selector,&properties,DeviceInformationKind::AssociationEndpoint)?;
+    let (send,recv)=std::sync::mpsc::channel();
+    let added_sender=send.clone();
+    let added=watcher.Added(&TypedEventHandler::<DeviceWatcher,DeviceInformation>::new(move |_,device|{
+        let Some(device)=device.as_ref() else{return Ok(())};
+        let (Ok(id),Ok(name),Ok(pairing))=(device.Id(),device.Name(),device.Pairing()) else{return Ok(())};
+        let name=name.to_string();
+        let paired=pairing.IsPaired().unwrap_or(false);
+        if !name.trim().is_empty() && (paired || pairing.CanPair().unwrap_or(false)){
+            use windows::{core::Interface,Foundation::IPropertyValue};
+            let props=device.Properties().ok();
+            let read=|key| props.as_ref()?.Lookup(key).ok()?.cast::<IPropertyValue>().ok();
+            let container=read(&container_key).and_then(|value|value.GetGuid().ok());
+            let connected=read(&connected_key).and_then(|value|value.GetBoolean().ok()).unwrap_or(false);
+            let _=added_sender.send((id.clone(),Some(NearbyBluetooth{name,id,paired,connected,container})));
+        }
+        Ok(())
+    }))?;
+    let removed=watcher.Removed(&TypedEventHandler::<DeviceWatcher,DeviceInformationUpdate>::new(move |_,device|{
+        if let Some(device)=device.as_ref() && let Ok(id)=device.Id(){
+            let _=send.send((id,None));
+        }
+        Ok(())
+    }))?;
+    watcher.Start()?;
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(7);
+    let mut nearby:Vec<NearbyBluetooth>=Vec::new();
+    while let Ok((id,entry))=recv.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())){
+        nearby.retain(|device|device.id!=id);
+        if let Some(entry)=entry{nearby.push(entry);}
+        if std::time::Instant::now()>=deadline{break}
+    }
+    let _=watcher.Stop();
+    let _=watcher.RemoveAdded(added);
+    let _=watcher.RemoveRemoved(removed);
+    let connected_names: Vec<String> = nearby.iter().filter(|d| d.connected).map(|d| d.name.clone()).collect();
+    if !connected_names.is_empty() {
+        record_bt_connected(&connected_names, false);
+    }
+    let stats = load_bt_stats();
+    sort_nearby_bluetooth(&mut nearby, &stats);
+    // A dual-mode accessory can report a classic and an LE endpoint.
+    let mut names=std::collections::HashSet::new();
+    nearby.retain(|device|names.insert(device.name.to_lowercase()));
+    Ok(nearby)
+}
+
+fn bluetooth_hint(text:&'static str, hwnd:usize) {
+    if let Ok(mut hint)=BT_HINT.lock(){*hint=text;}
+    unsafe{PostMessageW(hwnd as HWND,WM_SYS_REFRESH,0,0);}
+}
+
+pub fn discover_bluetooth(panel:HWND) {
+    if BT_DISCOVERING.swap(true,Ordering::SeqCst){return}
+    let hwnd=panel as usize;
+    if let Ok(mut devices)=NEARBY_BT.lock(){devices.clear();}
+    bluetooth_hint("Scanning…",hwnd);
+    std::thread::spawn(move||{
+        let hint=match bluetooth_winrt(discover_nearby){
+            Ok(devices)=>{
+                let hint=if devices.is_empty(){"No devices nearby"}else{"Select a device"};
+                if let Ok(mut cache)=NEARBY_BT.lock(){*cache=devices;}
+                hint
+            }
+            Err(_)=>"Scan failed · try Refresh",
+        };
+        bluetooth_hint(hint,hwnd);
+        BT_DISCOVERING.store(false,Ordering::SeqCst);
+    });
+}
+
+pub fn pair_bluetooth(device:NearbyBluetooth,panel:HWND) {
+    if BT_PAIRING.swap(true,Ordering::SeqCst){return}
+    let hwnd=panel as usize;
+    if device.paired {
+        bluetooth_hint(if device.connected {"Disconnecting…"}else{"Connecting…"},hwnd);
+        std::thread::spawn(move||{
+            let connected=bluetooth_winrt(||toggle_bluetooth_audio(&device)).ok().flatten();
+            if let Some(connected)=connected {
+                if connected {
+                    record_bt_connected(std::slice::from_ref(&device.name), true);
+                }
+                let stats = load_bt_stats();
+                if let Ok(mut devices)=NEARBY_BT.lock(){
+                    if let Some(row)=devices.iter_mut().find(|row|row.id==device.id){row.connected=connected;}
+                    sort_nearby_bluetooth(&mut devices, &stats);
+                }
+                bluetooth_hint(if connected {"Connected"}else{"Disconnected"},hwnd);
+            } else {
+                bluetooth_hint("Connection unavailable",hwnd);
+            }
+            BT_PAIRING.store(false,Ordering::SeqCst);
+        });
+        return;
+    }
+    bluetooth_hint("Pairing…",hwnd);
+    std::thread::spawn(move||{
+        use windows::Devices::Enumeration::{DeviceInformation,DeviceInformationKind,DevicePairingResultStatus};
+        let result=bluetooth_winrt(||{
+            let endpoint=DeviceInformation::CreateFromIdAsyncWithKindAndAdditionalProperties(
+                &device.id,None,
+                DeviceInformationKind::AssociationEndpoint)?.join()?;
+            endpoint.Pairing()?.PairAsync()?.join()?.Status()
+        });
+        let hint=match result {
+            Ok(DevicePairingResultStatus::Paired|DevicePairingResultStatus::AlreadyPaired)=>{
+                if let Ok(mut devices)=NEARBY_BT.lock(){
+                    if let Some(row)=devices.iter_mut().find(|row|row.id==device.id){row.paired=true;}
+                }
+                "Paired"
+            }
+            Ok(DevicePairingResultStatus::PairingCanceled)=>"Pairing canceled",
+            _=>"Could not pair · try Refresh",
+        };
+        bluetooth_hint(hint,hwnd);
+        BT_PAIRING.store(false,Ordering::SeqCst);
+    });
+}
+
+fn toggle_bluetooth_audio(device:&NearbyBluetooth)->windows::core::Result<Option<bool>> {
+    use windows::Win32::{
+        Devices::FunctionDiscovery::PKEY_Device_ContainerId,
+        Media::{
+            Audio::{DEVICE_STATE,DEVICE_STATE_ACTIVE,DEVICE_STATEMASK_ALL,IDeviceTopology,IMMDeviceEnumerator,IPart,MMDeviceEnumerator,eAll},
+            KernelStreaming::{IKsControl,KSIDENTIFIER,KSIDENTIFIER_0,KSIDENTIFIER_0_0,KSPROPERTY_ONESHOT_DISCONNECT,
+                KSPROPERTY_ONESHOT_RECONNECT,KSPROPERTY_TYPE_GET,KSPROPSETID_BtAudio},
+        },
+        System::Com::{CLSCTX_ALL,CoCreateInstance,CoTaskMemFree,STGM_READ,StructuredStorage::{PropVariantClear,PropVariantToGUID}},
+    };
+    use windows::core::{Interface,PCWSTR};
+    let Some(container)=device.container else{return Ok(None)};
+    unsafe {
+        let enumerator:IMMDeviceEnumerator=CoCreateInstance(&MMDeviceEnumerator,None,CLSCTX_ALL)?;
+        let endpoints=enumerator.EnumAudioEndpoints(eAll,DEVICE_STATE(DEVICE_STATEMASK_ALL))?;
+        let mut controls=Vec::new();
+        let mut matched=Vec::new();
+        let mut filters=std::collections::HashSet::new();
+        for index in 0..endpoints.GetCount()?{
+            let Ok(endpoint)=endpoints.Item(index) else{continue};
+            let Ok(store)=endpoint.OpenPropertyStore(STGM_READ) else{continue};
+            let Ok(mut value)=store.GetValue(&PKEY_Device_ContainerId) else{continue};
+            let id=PropVariantToGUID(&value);
+            let _=PropVariantClear(&mut value);
+            if id.ok()!=Some(container){continue}
+            let filter=(||->windows::core::Result<_>{
+                let topology=endpoint.Activate::<IDeviceTopology>(CLSCTX_ALL,None)?;
+                let remote=topology.GetConnector(0)?.GetConnectedTo()?.cast::<IPart>()?;
+                let id=remote.GetTopologyObject()?.GetDeviceId()?;
+                let name=id.to_string();
+                let filter=enumerator.GetDevice(PCWSTR(id.0));
+                CoTaskMemFree(Some(id.0.cast()));
+                Ok((name?,filter?))
+            })();
+            let Ok((name,filter))=filter else{continue};
+            let name=name.to_ascii_uppercase();
+            if !(name.contains("BTHENUM")||name.contains("BTHHFENUM")){continue}
+            matched.push(endpoint);
+            if filters.insert(name) && let Ok(control)=filter.Activate::<IKsControl>(CLSCTX_ALL,None){
+                controls.push(control);
+            }
+        }
+        if controls.is_empty(){return Ok(None)}
+        let active=||matched.iter().any(|endpoint|endpoint.GetState().ok()==Some(DEVICE_STATE_ACTIVE));
+        let connect=!active();
+        let property=KSIDENTIFIER{Anonymous:KSIDENTIFIER_0{Anonymous:KSIDENTIFIER_0_0{
+            Set:KSPROPSETID_BtAudio,
+            Id:if connect{KSPROPERTY_ONESHOT_RECONNECT.0}else{KSPROPERTY_ONESHOT_DISCONNECT.0} as u32,
+            Flags:KSPROPERTY_TYPE_GET,
+        }}};
+        let mut accepted=false;
+        for control in controls{
+            let mut written=0;
+            accepted|=control.KsProperty(&property,std::mem::size_of_val(&property) as u32,
+                null_mut(),0,&mut written).is_ok();
+        }
+        if accepted {
+            for _ in 0..20{
+                if active()==connect{return Ok(Some(connect))}
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn native_bluetooth() -> std::io::Result<Vec<String>> {
@@ -1186,6 +1508,8 @@ fn native_controls_on_this_pc() {
     assert_eq!(native_brightness(None), Some(original));
     assert_eq!(applied, Some(target));
     assert_ne!(observed, Some(original), "Brightness did not change");
+    let nearby=bluetooth_winrt(discover_nearby).expect("Nearby Bluetooth discovery");
+    println!("Windows reported {} nearby Bluetooth endpoint(s)",nearby.len());
 }
 
 pub fn refresh_bt(panel: HWND, force: bool) {
@@ -1442,4 +1766,34 @@ pub unsafe fn sample_net() -> (f64, f64, Vec<f32>) {
 pub fn net_snapshot() -> (f64, f64, Vec<f32>) {
     let (d, u) = NET_RATE.get();
     (d, u, NET_HIST.with_borrow(Clone::clone))
+}
+
+#[test]
+fn bluetooth_priority_and_stats_roundtrip() {
+    let dev = |name: &str, paired: bool, connected: bool| NearbyBluetooth {
+        name: name.into(),
+        id: windows::core::HSTRING::from(name),
+        paired,
+        connected,
+        container: None,
+    };
+    let mut stats = std::collections::HashMap::new();
+    stats.insert("rare".into(), (1, 900));
+    stats.insert("recent".into(), (5, 800));
+    stats.insert("older".into(), (5, 400));
+    stats.insert("most".into(), (12, 100));
+    let parsed = parse_bt_stats(&format_bt_stats(&stats));
+    assert_eq!(parsed, stats);
+
+    let mut list = vec![
+        dev("Unpaired", false, false),
+        dev("Rare", true, false),
+        dev("Older", true, false),
+        dev("Recent", true, false),
+        dev("Most", true, false),
+        dev("Live", true, true),
+    ];
+    sort_nearby_bluetooth(&mut list, &parsed);
+    let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, vec!["Live", "Most", "Recent", "Older", "Rare", "Unpaired"]);
 }
