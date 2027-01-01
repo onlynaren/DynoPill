@@ -36,6 +36,7 @@ dependencies = [
  "png",
  "windows",
  "windows-collections",
+ "windows-core",
  "windows-sys",
 ]
 

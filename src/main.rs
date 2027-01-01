@@ -297,6 +297,13 @@ unsafe fn toggle_pass_through() {
     PASS_THROUGH.set(next);
     HOVER.set(None);
     let clock = CLOCK.get();
+    let style = GetWindowLongW(clock, GWL_EXSTYLE);
+    let next_style = if next {
+        style | WS_EX_TRANSPARENT as i32
+    } else {
+        style & !(WS_EX_TRANSPARENT as i32)
+    };
+    SetWindowLongW(clock, GWL_EXSTYLE, next_style);
     if next {
         show(false);
     } else {
@@ -1305,12 +1312,16 @@ fn main() {
                 null(),
             )
         };
-        let h = create(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+        let h = create(WS_EX_LAYERED);
         let panel = create(WS_EX_ACCEPTFILES | WS_EX_LAYERED);
         CLOCK.set(h);
         PANEL.set(panel);
+        if !h.is_null() {
+            incoming::register(h);
+        }
         if !panel.is_null() {
             DragAcceptFiles(panel, 1);
+            incoming::register(panel);
         }
         let hotkey =
             !h.is_null() && RegisterHotKey(h, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 73) != 0;
@@ -1459,8 +1470,11 @@ mod tests {
             };
             approach();
             incoming::sample(start, true, false);
-            assert_eq!(IsWindowVisible(panel), 0);
+            assert!(incoming::active());
+            assert_ne!(IsWindowVisible(panel), 0);
             incoming::sample(start, false, false);
+            incoming::sample(start, false, false);
+            assert_eq!(IsWindowVisible(panel), 0);
             show(true);
             approach();
             incoming::sample(target, true, true);
@@ -1468,6 +1482,23 @@ mod tests {
             assert_ne!(IsWindowVisible(panel), 0);
             show(false);
             approach();
+            let drop_point = |x, y| {
+                let mut bounds = RECT::default();
+                GetWindowRect(panel, &mut bounds);
+                let dpi = desktop::dpi(panel);
+                POINT { x: bounds.left + x * dpi / 96, y: bounds.top + y * dpi / 96 }
+            };
+            let converter = drop_point(315, 80);
+            incoming::sample(converter, true, false);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            incoming::sample(converter, true, false);
+            assert_eq!(incoming::panel_size(), (560, 144));
+            let back = drop_point(120, 114);
+            incoming::sample(back, true, false);
+            assert_eq!(incoming::panel_size(), (420, 128));
+            incoming::sample(drop_point(110, 115), true, false);
+            assert!(incoming::active());
+            incoming::sample(drop_point(110, 80), true, false);
             incoming::sample(target, false, false);
             let mut data = wide(&std::env::current_exe().unwrap().to_string_lossy());
             data.push(0);

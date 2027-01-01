@@ -22,6 +22,7 @@ struct Gesture {
     hot: usize,
     hover_since: Option<std::time::Instant>,
     back_area: Option<RECT>,
+    outside_since: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -39,7 +40,7 @@ pub fn panel_dpi(base:i32,width:i32)->i32{
 pub fn panel_size() -> (i32, i32) {
     match STATE.get().stage {
         Stage::TwoCards => (420, 128),
-        Stage::Converter => (560, 176),
+        Stage::Converter => (560, 144),
     }
 }
 
@@ -78,7 +79,7 @@ fn two_card_hit(x: i32) -> usize {
 }
 
 fn converter_hit(x: i32, y: i32) -> usize {
-    if !(60..=122).contains(&y) {
+    if !(42..=98).contains(&y) {
         return usize::MAX;
     }
     if (12..=184).contains(&x) {
@@ -86,17 +87,23 @@ fn converter_hit(x: i32, y: i32) -> usize {
     } else if (194..=366).contains(&x) {
         1 // PDF → Word
     } else if (376..=548).contains(&x) {
-        2 // Edit PDF
+        2 // PDF → .md
     } else {
         usize::MAX
     }
 }
 
-const BACK: RECT = RECT { left: 88, top: 128, right: 154, bottom: 154 };
+const BACK: RECT = RECT { left: 88, top: 102, right: 154, bottom: 126 };
 
 pub unsafe fn update() -> bool {
     if DRAG.get() {
         return true;
+    }
+    let g = STATE.get();
+    if !g.revealed {
+        // Real file drags are detected via OLE IDropTarget (CF_HDROP) on PANEL —
+        // zero false positives from holding empty Desktop/Explorer space.
+        return false;
     }
     let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
     let held = GetAsyncKeyState(if swapped { VK_RBUTTON } else { VK_LBUTTON } as i32) < 0;
@@ -104,41 +111,149 @@ pub unsafe fn update() -> bool {
     if held && GetCursorPos(&mut pt) == 0 {
         return true;
     }
-    let mut gesture = STATE.get();
-    if held && gesture.origin.is_none() {
-        gesture.origin = Some((pt.x, pt.y));
-        STATE.set(gesture);
-    }
-    // Reliable Windows 11 file-drag detection: accept active Shell drag windows
-    // or a drag originating inside Explorer / Desktop (never text editors, browsers,
-    // or window titlebars). Once revealed, keep tracking until button-up/Escape.
-    let shell_drag = !FindWindowW(wide("SysDragImage").as_ptr(), null()).is_null()
-        || !FindWindowW(wide("DragDrop").as_ptr(), null()).is_null();
-    let from_explorer = gesture.origin.is_some_and(|(ox, oy)| {
-        let hwnd = WindowFromPoint(POINT { x: ox, y: oy });
-        if hwnd.is_null() {
-            return false;
-        }
-        let mut cls = [0u16; 64];
-        let n = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
-        let name = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
-        let is_shell_list = matches!(
-            name.as_str(),
-            "SysListView32" | "DirectUIHWND" | "SHELLDLL_DefView" | "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW"
-        );
-        if !is_shell_list {
-            return false;
-        }
-        let mut wr = RECT::default();
-        GetWindowRect(hwnd, &mut wr);
-        // Ignore titlebar/caption drags near the very top of a window
-        oy > wr.top + 36
-    });
-    if held && !(gesture.revealed || shell_drag || from_explorer) {
-        // Keep the press origin while Explorer is starting the shell drag.
-        return false;
-    }
     sample(pt, held, held && GetAsyncKeyState(VK_ESCAPE as i32) < 0)
+}
+
+#[windows::core::implement(windows::Win32::System::Ole::IDropTarget)]
+struct FileDropTarget;
+
+fn has_file_drop(data: Option<&windows::Win32::System::Com::IDataObject>) -> bool {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    let Some(data) = data else { return false };
+    let fmt = FORMATETC {
+        cfFormat: 15, // CF_HDROP
+        ptd: null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    unsafe { data.QueryGetData(&fmt).is_ok() }
+}
+
+unsafe fn reveal_two_cards() {
+    let mut g = STATE.get();
+    if !g.revealed {
+        let panel = PANEL.get();
+        g.restore = IsWindowVisible(panel) != 0 && !PEEK.get();
+        show(true);
+        STATE.set(Gesture {
+            revealed: true,
+            restore: g.restore,
+            hot: usize::MAX,
+            ..Default::default()
+        });
+        layout(panel, false);
+        InvalidateRect(panel, null(), 0);
+    }
+}
+
+impl windows::Win32::System::Ole::IDropTarget_Impl for FileDropTarget_Impl {
+    fn DragEnter(
+        &self,
+        pdataobj: windows::core::Ref<'_, windows::Win32::System::Com::IDataObject>,
+        _grfkeystate: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        pt: &windows::Win32::Foundation::POINTL,
+        pdweffect: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE};
+        unsafe {
+            if !settings::yes("drops") || PRIVATE.get() || !has_file_drop(pdataobj.as_ref()) {
+                *pdweffect = DROPEFFECT_NONE;
+                return Ok(());
+            }
+            reveal_two_cards();
+            sample(POINT { x: pt.x, y: pt.y }, true, false);
+            *pdweffect = DROPEFFECT_COPY;
+        }
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _grfkeystate: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        pt: &windows::Win32::Foundation::POINTL,
+        pdweffect: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE};
+        unsafe {
+            if !STATE.get().revealed {
+                *pdweffect = DROPEFFECT_NONE;
+                return Ok(());
+            }
+            let _ = sample(POINT { x: pt.x, y: pt.y }, true, false);
+            *pdweffect = DROPEFFECT_COPY;
+        }
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> windows::core::Result<()> {
+        // Resizing or switching from CLOCK to PANEL can cause a DragLeave
+        // within the same gesture. The pointer sampler handles dismissal.
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        pdataobj: windows::core::Ref<'_, windows::Win32::System::Com::IDataObject>,
+        _grfkeystate: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS,
+        pt: &windows::Win32::Foundation::POINTL,
+        pdweffect: *mut windows::Win32::System::Ole::DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        use windows::Win32::System::{
+            Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL},
+            Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, ReleaseStgMedium},
+        };
+        unsafe {
+            let Some(data) = pdataobj.as_ref() else {
+                *pdweffect = DROPEFFECT_NONE;
+                return Ok(());
+            };
+            let fmt = FORMATETC {
+                cfFormat: 15, // CF_HDROP
+                ptd: null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            let Ok(mut med) = data.GetData(&fmt) else {
+                *pdweffect = DROPEFFECT_NONE;
+                cancel(STATE.get(), false);
+                return Ok(());
+            };
+            if med.tymed != TYMED_HGLOBAL.0 as u32 || med.u.hGlobal.0.is_null() {
+                ReleaseStgMedium(&mut med);
+                *pdweffect = DROPEFFECT_NONE;
+                cancel(STATE.get(), false);
+                return Ok(());
+            }
+            let hdrop = med.u.hGlobal.0 as HDROP;
+            let mut r = RECT::default();
+            GetWindowRect(PANEL.get(), &mut r);
+            let dpi = desktop::dpi(PANEL.get());
+            let lx = (pt.x - r.left) * 96 / dpi;
+            let ly = (pt.y - r.top) * 96 / dpi;
+            let n = DragQueryFileW(hdrop, u32::MAX, null_mut(), 0);
+            let mut paths_raw: Vec<Vec<u16>> = Vec::new();
+            if n > 0 && !PRIVATE.get() {
+                for i in 0..n.min(50) {
+                    let mut p = vec![0u16; 32768];
+                    let len = DragQueryFileW(hdrop, i, p.as_mut_ptr(), 32768) as usize;
+                    p.truncate(len + 1);
+                    paths_raw.push(p);
+                }
+            }
+            ReleaseStgMedium(&mut med);
+            route_paths(paths_raw, lx, ly);
+            *pdweffect = DROPEFFECT_COPY;
+        }
+        Ok(())
+    }
+}
+
+pub unsafe fn register(hwnd: HWND) {
+    use windows::Win32::{Foundation::HWND as WinHwnd, System::Ole::{IDropTarget, RegisterDragDrop}};
+    let target: IDropTarget = FileDropTarget.into();
+    let _ = RegisterDragDrop(WinHwnd(hwnd), &target);
 }
 
 pub(super) unsafe fn sample(pt: POINT, held: bool, escape: bool) -> bool {
@@ -171,42 +286,53 @@ pub(super) unsafe fn sample(pt: POINT, held: bool, escape: bool) -> bool {
     }
     let mut rect = RECT::default();
     if g.revealed {
-        if let Some(area) = g.back_area {
-            if PtInRect(&area, pt) != 0 {
-                return true;
-            }
-            g.back_area = None;
-        }
         GetWindowRect(PANEL.get(), &mut rect);
+        let dpi = desktop::dpi(PANEL.get());
         if PtInRect(&rect, pt) == 0 {
-            let origin = g.origin;
-            cancel(g, false);
-            STATE.set(Gesture {
-                origin,
-                ..Default::default()
-            });
+            let mut corridor = rect;
+            if let Some(back) = g.back_area {
+                corridor.left = corridor.left.min(back.left);
+                corridor.right = corridor.right.max(back.right);
+                corridor.bottom = corridor.bottom.max(back.bottom);
+            }
+            let margin = (32 * dpi / 96).max(1);
+            InflateRect(&mut corridor, margin, margin);
+            if PtInRect(&corridor, pt) == 0 {
+                let since = g.outside_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed().as_millis() >= 350 {
+                    cancel(g, false);
+                    return true;
+                }
+            } else {
+                g.outside_since = None;
+            }
+            g.hot = usize::MAX;
+            g.hover_since = None;
+            STATE.set(g);
+            InvalidateRect(PANEL.get(), null(), 0);
             return true;
         }
-        let dpi = desktop::dpi(PANEL.get());
+        g.outside_since = None;
+        g.back_area = None;
         let lx = (pt.x - rect.left) * 96 / dpi;
         let ly = (pt.y - rect.top) * 96 / dpi;
         let mut dirty = false;
 
         match g.stage {
             Stage::TwoCards => {
-                let hit = two_card_hit(lx);
+                let hit = if (51..109).contains(&ly) { two_card_hit(lx) } else { usize::MAX };
                 if g.hot != hit {
                     g.hot = hit;
                     g.hover_since = (hit == 1).then(std::time::Instant::now);
                     dirty = true;
                 }
-                // Require 220ms dwell over Doc Converter so brushing past it never triggers prematurely
+                // Require 380ms dwell over Doc Converter so brushing past it never triggers prematurely
                 if hit == 1
                     && let Some(t) = g.hover_since
-                    && t.elapsed().as_millis() >= 220
+                    && t.elapsed().as_millis() >= 380
                 {
                     g.stage = Stage::Converter;
-                    g.hot = 1;
+                    g.hot = usize::MAX;
                     g.hover_since = None;
                     STATE.set(g);
                     layout(PANEL.get(), false);
@@ -215,7 +341,7 @@ pub(super) unsafe fn sample(pt: POINT, held: bool, escape: bool) -> bool {
                 }
             }
             Stage::Converter => {
-                if PtInRect(&BACK, POINT { x: lx, y: ly }) != 0 || lx <= 4 {
+                if PtInRect(&BACK, POINT { x: lx, y: ly }) != 0 {
                     // The menu shrinks under the cursor. Keep tracking while
                     // the pointer is still over the former Back control.
                     let scale = |v| (v * dpi + 95) / 96;
@@ -281,7 +407,6 @@ pub(super) unsafe fn sample(pt: POINT, held: bool, escape: bool) -> bool {
 }
 
 pub unsafe fn route_drop(drop: HDROP) {
-    let g = STATE.get();
     let mut pt = POINT::default();
     DragQueryPoint(drop, &mut pt);
     let dpi = desktop::dpi(PANEL.get());
@@ -299,7 +424,11 @@ pub unsafe fn route_drop(drop: HDROP) {
         }
     }
     DragFinish(drop);
+    route_paths(paths_raw, lx, ly);
+}
 
+unsafe fn route_paths(paths_raw: Vec<Vec<u16>>, lx: i32, ly: i32) {
+    let g = STATE.get();
     STATE.set(Gesture::default());
     if paths_raw.is_empty()
         || (g.stage == Stage::Converter && PtInRect(&BACK, POINT { x: lx, y: ly }) != 0)
@@ -328,7 +457,7 @@ pub unsafe fn route_drop(drop: HDROP) {
         }
         Stage::Converter => {
             let first = to_pathbuf(&paths_raw[0]);
-            if ly >= 118 && lx <= 210 {
+            if ly >= 98 && lx <= 210 {
                 add_to_shelf(&paths_raw);
                 dashboard::open_tab(dashboard::Tab::Clipboard);
                 return;
@@ -476,20 +605,20 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 let right = left + 172;
                 let hot = g.hot == i;
                 if let Some(a) = aa.as_ref() {
-                    let top_c = if hot { argb(255, 34, 34, 38) } else { argb(255, 16, 16, 18) };
-                    let bot_c = if hot { argb(255, 20, 20, 24) } else { argb(255, 10, 10, 12) };
-                    let rim = if hot { Some(argb(92, 255, 255, 255)) } else { Some(argb(30, 255, 255, 255)) };
-                    a.fill_glass_rect(pxf(left as f32), pxf(66.0), pxf(172.0), pxf(52.0), pxf(26.0), top_c, bot_c, rim);
+                    let top_c = if hot { argb(255, 48, 52, 62) } else { argb(255, 16, 16, 18) };
+                    let bot_c = if hot { argb(255, 28, 30, 38) } else { argb(255, 10, 10, 12) };
+                    let rim = if hot { Some(argb(145, 255, 255, 255)) } else { Some(argb(30, 255, 255, 255)) };
+                    a.fill_glass_rect(pxf(left as f32), pxf(44.0), pxf(172.0), pxf(52.0), pxf(26.0), top_c, bot_c, rim);
                 }
                 SelectObject(dc, f_icon);
                 SetTextColor(dc, if hot { bgr(255, 255, 255) } else { bgr(188, 188, 196) });
-                let mut rg = RECT { left: px(left + 16), right: px(left + 44), top: px(66), bottom: px(118) };
+                let mut rg = RECT { left: px(left + 16), right: px(left + 44), top: px(44), bottom: px(96) };
                 let mut gw = wide(glyph);
                 DrawTextW(dc, gw.as_mut_ptr(), -1, &mut rg, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_title);
                 SetTextColor(dc, if hot { bgr(255, 255, 255) } else { bgr(212, 212, 220) });
-                let mut rt = RECT { left: px(left + 44), right: px(right - 12), top: px(66), bottom: px(118) };
+                let mut rt = RECT { left: px(left + 44), right: px(right - 12), top: px(44), bottom: px(96) };
                 let mut tw = wide(title);
                 DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
@@ -499,7 +628,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 a.fill_glass_rect(
                     pxf(BACK.left as f32), pxf(BACK.top as f32),
                     pxf((BACK.right - BACK.left) as f32), pxf((BACK.bottom - BACK.top) as f32),
-                    pxf(13.0), argb(255, 24, 24, 27), argb(255, 14, 14, 16),
+                    pxf(12.0), argb(255, 24, 24, 27), argb(255, 14, 14, 16),
                     Some(argb(42, 255, 255, 255)),
                 );
             }
@@ -508,7 +637,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
             let mut label = wide("← Back");
             DrawTextW(dc, label.as_mut_ptr(), -1, &mut back, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SetTextColor(dc, bgr(185, 185, 190));
-            let mut rr = RECT {left:px(166),right:px(544),top:px(128),bottom:px(154)};
+            let mut rr = RECT {left:px(166),right:px(544),top:px(102),bottom:px(126)};
             let mut rw=wide("Release to convert locally · saves next to original");
             DrawTextW(dc, rw.as_mut_ptr(), -1, &mut rr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
