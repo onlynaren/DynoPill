@@ -1576,7 +1576,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                     let mut w = wide(if filtering {
                         "No matching clipboard items"
                     } else if pause.is_some() { "Clipboard capture is paused." }
-                    else if cap_on { "Copy text or an image\nto see it here." } else { "Toggle 'On' above to\nsave copied items." });
+                    else if cap_on { "Copy text or an image\nto see it here." } else { "Click 'Off' to start\nsaving copies." });
                     DrawTextW(dc, w.as_mut_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK);
                     if !filtering {
                         SetTextColor(dc, bgr(118, 118, 126));
@@ -1821,7 +1821,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
         }
         Tab::Timer => {
             let timer = timer_status();
-            glass(20,56,600,208,16.0);
+            glass(14,56,606,208,14.0);
             let label = TIMER_LABEL.with_borrow(|label| String::from_utf16_lossy(label));
             if timer.is_none() {
                 rrect(40,TIMER_LABEL_TOP,580,TIMER_LABEL_BOTTOM,14.0,c_inner,
@@ -1911,7 +1911,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_sub_sm);
-                SetTextColor(dc, bgr(165, 165, 174));
+                SetTextColor(dc, bgr(170, 170, 178));
                 let mut rs = RECT { left: px(54), right: px(154), top: px(138), bottom: px(158) };
                 let mut sw = wide(if label.is_empty() { if running { "Focus" } else { "Paused" } } else { &label });
                 DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -2006,7 +2006,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
 
         }
         Tab::System if MEMORY_OPEN.get() => {
-            glass(14,60,606,302,16.0);
+            glass(14,60,606,302,14.0);
             rrect(28,69,56,97,14.0,c_inner,None);
             let label = |s: &str, mut bounds: RECT, font: HFONT, color: u32, flags: u32| {
                 SelectObject(dc,font);
@@ -2069,13 +2069,13 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 DrawTextW(dc, iw.as_mut_ptr(), -1, &mut ri, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_card_title);
-                SetTextColor(dc, bgr(185, 185, 185));
+                SetTextColor(dc, bgr(170, 170, 178));
                 let mut rl = RECT { left: px(lx + 32), right: px(rx - 34), top: px(ty + 8), bottom: px(ty + 24) };
                 let mut lw = wide(label);
                 DrawTextW(dc, lw.as_mut_ptr(), -1, &mut rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_sub_sm);
-                SetTextColor(dc, bgr(156, 156, 166));
+                SetTextColor(dc, bgr(170, 170, 178));
                 let mut rs = RECT { left: px(lx + 116), right: px(rx - 14), top: px(ty + 28), bottom: px(ty + 48) };
                 let mut sw = wide(sub);
                 DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2103,11 +2103,11 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 &format!("{:.1} / {:.1} GB used", m.ram_used_gb, m.ram_total_gb),
                 Some((m.ram_pct as i32, blue_argb)),
             );
-            rrect(272,65,292,85,10.0,c_inner,None);
-            SelectObject(dc,f_icon_sm);
-            SetTextColor(dc,bgr(221,221,230));
-            let mut memory_link = RECT{left:px(272),right:px(292),top:px(65),bottom:px(85)};
-            DrawTextW(dc,wide("\u{E76C}").as_mut_ptr(),-1,&mut memory_link,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+            rrect(274,66,292,84,9.0,c_inner,None);
+            SelectObject(dc,f_sub_sm);
+            SetTextColor(dc,bgr(210,210,220));
+            let mut memory_link = RECT{left:px(274),right:px(292),top:px(65),bottom:px(83)};
+            DrawTextW(dc,wide("›").as_mut_ptr(),-1,&mut memory_link,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
 
             draw_metric(
                 316, 58, 606, 130, "\u{EDA2}",
@@ -2124,8 +2124,8 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 ("AC Power".into(), "No battery", None)
             };
             draw_metric(
-                14, 138, 304, 210, "\u{E83E}",
-                argb(255, 32, 32, 32), bgr(236, 236, 236),
+                14, 138, 304, 210, "\u{E850}",
+                argb(255, 32, 32, 32), bgr(230, 230, 230),
                 "BATTERY", &b_val, b_sub, b_bar,
             );
 

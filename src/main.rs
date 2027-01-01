@@ -419,6 +419,9 @@ unsafe fn show(on: bool) {
     }
     ShowWindow(PANEL.get(), if on { SW_SHOWNOACTIVATE } else { SW_HIDE });
     if !PRIVATE.get() {
+        if !on {
+            layout(CLOCK.get(), true);
+        }
         ShowWindow(CLOCK.get(), if on { SW_HIDE } else { SW_SHOWNOACTIVATE });
         if !on {
             SetWindowPos(CLOCK.get(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

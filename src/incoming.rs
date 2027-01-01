@@ -588,7 +588,7 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 SelectObject(dc, f_sub);
-                SetTextColor(dc, bgr(165, 165, 174));
+                SetTextColor(dc, bgr(170, 170, 178));
                 let mut rs = RECT { left: px(left + 52), right: px(right - 10), top: px(80), bottom: px(98) };
                 let mut sw = wide(sub);
                 DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -605,8 +605,8 @@ unsafe fn draw_contents(h: HWND, dc: HDC, rect: RECT) {
                 let right = left + 172;
                 let hot = g.hot == i;
                 if let Some(a) = aa.as_ref() {
-                    let top_c = if hot { argb(255, 48, 52, 62) } else { argb(255, 16, 16, 18) };
-                    let bot_c = if hot { argb(255, 28, 30, 38) } else { argb(255, 10, 10, 12) };
+                    let top_c = if hot { argb(255, 44, 44, 48) } else { argb(255, 16, 16, 18) };
+                    let bot_c = if hot { argb(255, 24, 24, 28) } else { argb(255, 10, 10, 12) };
                     let rim = if hot { Some(argb(145, 255, 255, 255)) } else { Some(argb(30, 255, 255, 255)) };
                     a.fill_glass_rect(pxf(left as f32), pxf(44.0), pxf(172.0), pxf(52.0), pxf(26.0), top_c, bot_c, rim);
                 }

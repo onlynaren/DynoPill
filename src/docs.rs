@@ -973,33 +973,33 @@ pub unsafe fn draw_embedded(h: HWND, dc: HDC, aa: Option<&sysctrl::AaCanvas>) {
     let cards: [(i32, i32, &str, &str, &str, u32, u32, u32); 3] = [
         (
             14, 204, "\u{E8A5}", "Word \u{2192} PDF",
-            "Drop .docx, .doc, .odt, .rtf",
-            bgr(255, 150, 144), argb(27, 242, 91, 84), argb(100, 242, 91, 84),
+            "DOCX, DOC, ODT \u{2192} PDF",
+            bgr(226, 226, 234), argb(18, 255, 255, 255), argb(86, 255, 255, 255),
         ),
         (
             216, 406, "\u{E70F}", "PDF \u{2192} Word",
-            "Drop a PDF for editable .docx",
-            bgr(145, 192, 255), argb(28, 82, 146, 255), argb(105, 82, 146, 255),
+            "PDF \u{2192} editable DOCX",
+            bgr(226, 226, 234), argb(18, 255, 255, 255), argb(86, 255, 255, 255),
         ),
         (
             418, 606, "\u{E8A1}", "PDF \u{2192} .md",
-            "Drop a PDF for local Markdown",
-            bgr(205, 177, 255), argb(25, 171, 122, 247), argb(100, 171, 122, 247),
+            "PDF \u{2192} local Markdown",
+            bgr(226, 226, 234), argb(18, 255, 255, 255), argb(86, 255, 255, 255),
         ),
     ];
 
     for (i, (left, right, glyph, title, desc, icon_fg, hover_tint, hover_rim)) in cards.iter().enumerate() {
         let is_hot = hot == i;
-        let top_c = if is_hot { argb(255, 30, 30, 30) } else { argb(255, 18, 18, 18) };
-        let bot_c = if is_hot { argb(255, 16, 16, 16) } else { argb(255, 18, 18, 20) };
-        let rim = if is_hot { Some(*hover_rim) } else { Some(argb(38, 255, 255, 255)) };
+        let top_c = if is_hot { argb(255, 32, 32, 36) } else { argb(255, 18, 18, 20) };
+        let bot_c = if is_hot { argb(255, 18, 18, 20) } else { argb(255, 12, 12, 14) };
+        let rim = if is_hot { Some(*hover_rim) } else { Some(argb(32, 255, 255, 255)) };
         if let Some(a) = aa.as_ref() {
-            a.fill_glass_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(10.0), top_c, bot_c, None);
+            a.fill_glass_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(14.0), top_c, bot_c, None);
             if is_hot {
-                a.fill_round_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(10.0), *hover_tint);
+                a.fill_round_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(14.0), *hover_tint);
             }
             if let Some(rim) = rim {
-                a.stroke_round_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(10.0), 1.0, rim);
+                a.stroke_round_rect(pxf(*left as f32), pxf(60.0), pxf((right - left) as f32), pxf(106.0), pxf(14.0), 1.0, rim);
             }
         }
 
@@ -1016,7 +1016,7 @@ pub unsafe fn draw_embedded(h: HWND, dc: HDC, aa: Option<&sysctrl::AaCanvas>) {
         DrawTextW(dc, tw.as_mut_ptr(), -1, &mut rt, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         SelectObject(dc, f_sub);
-        SetTextColor(dc, bgr(185, 185, 185));
+        SetTextColor(dc, bgr(170, 170, 178));
         let mut rd = RECT { left: px(*left + 10), right: px(*right - 10), top: px(131), bottom: px(162) };
         let mut dw = wide(desc);
         DrawTextW(dc, dw.as_mut_ptr(), -1, &mut rd, DT_CENTER | DT_WORDBREAK);
@@ -1035,14 +1035,18 @@ pub unsafe fn draw_embedded(h: HWND, dc: HDC, aa: Option<&sysctrl::AaCanvas>) {
         }
     });
     SelectObject(dc, f_status);
-    SetTextColor(dc, if BUSY.get() { bgr(236, 236, 236) } else { bgr(142, 142, 142) });
+    SetTextColor(dc, if BUSY.get() { bgr(236, 236, 236) } else { bgr(170, 170, 178) });
     let mut rs = RECT { left: px(32), right: px(604), top: px(172), bottom: px(192) };
     let mut sw = wide(&status);
     DrawTextW(dc, sw.as_mut_ptr(), -1, &mut rs, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
 
-    // Compact inline RECENT chip strip (1:1 mockup hierarchy)
+    // Compact inline RECENT chip strip inside subtle frosted bar
+    if let Some(a) = aa.as_ref() {
+        a.fill_round_rect(pxf(14.0), pxf(206.0), pxf(592.0), pxf(36.0), pxf(12.0), argb(255, 16, 16, 18));
+        a.stroke_round_rect(pxf(14.0), pxf(206.0), pxf(592.0), pxf(36.0), pxf(12.0), 1.0, argb(26, 255, 255, 255));
+    }
     SelectObject(dc, f_label);
-    SetTextColor(dc, bgr(148, 148, 158));
+    SetTextColor(dc, bgr(170, 170, 178));
     let mut rl = RECT { left: px(26), right: px(82), top: px(212), bottom: px(236) };
     let mut lw = wide("RECENT");
     DrawTextW(dc, lw.as_mut_ptr(), -1, &mut rl, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -1060,7 +1064,7 @@ pub unsafe fn draw_embedded(h: HWND, dc: HDC, aa: Option<&sysctrl::AaCanvas>) {
     RECENT.with_borrow(|list| {
         if list.is_empty() {
             SelectObject(dc, f_sub);
-            SetTextColor(dc, bgr(132, 132, 142));
+            SetTextColor(dc, bgr(170, 170, 178));
             let mut re = RECT { left: px(88), right: px(520), top: px(212), bottom: px(236) };
             let mut ew = wide("Converted outputs appear here");
             DrawTextW(dc, ew.as_mut_ptr(), -1, &mut re, DT_LEFT | DT_VCENTER | DT_SINGLELINE);

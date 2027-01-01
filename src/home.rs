@@ -129,7 +129,7 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
         if bottom<=52||top>=185{continue}
         let right=c.x+c.width;
         let mid=(top+bottom)/2;
-        glass(c.x,top,right,bottom,10.0);
+        glass(c.x,top,right,bottom,14.0);
         let text=|s:&str,x:i32,w:i32,cy:i32,size:i32,color:u32,icon:bool|{
             let face=if icon{sysctrl::icon_font_name()}else{sysctrl::ui_font_name()};
             let face = wide(face);
@@ -197,7 +197,7 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
                 text(&format!("{}% · {}",pct,if volume{"Output"}else{"Display"}),c.x+10,c.width-14,mid+16,9,dim,false);
             }
             _=>{
-                text("\u{E702}",c.x+10,14,top+16,11,bgr(119, 181, 255),true);
+                text("\u{E702}",c.x+10,14,top+16,11,bgr(145, 192, 255),true);
                 text("Bluetooth",c.x+26,c.width-29,top+16,10,0xffffff,false);
                 let bt=sysctrl::bt_devices();
                 text(bt.first().map(String::as_str).unwrap_or("No devices"),c.x+10,c.width-20,top+38,10,0xffffff,false);
@@ -213,7 +213,7 @@ unsafe fn draw_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&dyn Fn(i
                     SetTextColor(dc, 0xffffff);
                     let mut r1 = RECT { left: px(c.x+10), right: px(c.x+32), top: px(bottom-30), bottom: px(bottom-8) };
                     DrawTextW(dc, wide("\u{E72C}").as_mut_ptr(), -1, &mut r1, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-                    SetTextColor(dc, bgr(119,181,255));
+                    SetTextColor(dc, bgr(145,192,255));
                     let mut r2 = RECT { left: px(c.x+38), right: px(c.x+60), top: px(bottom-30), bottom: px(bottom-8) };
                     DrawTextW(dc, wide("\u{E702}").as_mut_ptr(), -1, &mut r2, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                     SelectObject(dc, oi);
@@ -249,11 +249,11 @@ unsafe fn draw_compact_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&
     let muted=bgr(170,170,178);
     let connected_fg=bgr(100,224,157);
     for (x,title) in COMPACT_CARDS.into_iter().zip(["Clock","Now Playing","Controls","Bluetooth"]){
-        glass(x,54,x+140,131,11.);
+        glass(x,54,x+140,131,14.);
         paint(title,x+10,62,120,16,10,foreground,DT_LEFT,false);
     }
-    paint(&settings::time(),23,80,124,29,20,foreground,DT_CENTER,false);
-    paint(&settings::date(),23,109,124,15,9,muted,DT_CENTER,false);
+    paint(&settings::time(),23,77,124,30,20,foreground,DT_CENTER,false);
+    paint(&settings::date(),23,107,124,15,9,muted,DT_CENTER,false);
     fill(175,83,37,37,7,0xff26262a);
     if !desktop::draw_artwork(dc,RECT{left:px(175),top:px(83),right:px(212),bottom:px(120)}){
         paint("\u{E8D6}",175,83,37,37,17,muted,DT_CENTER,true);
@@ -272,11 +272,11 @@ unsafe fn draw_compact_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&
         fill(325,y,120,16,8,0xff333338);
         let width=120*value.clamp(0,100)/100;
         if width>0{fill(325,y,width,16,8,0xfff5f5f7);}
-        paint(glyph,327,y,14,16,9,if width>=16{bgr(29,29,32)}else{foreground},DT_CENTER,true);
+        paint(glyph,330,y,14,16,9,if width>=19{bgr(29,29,32)}else{foreground},DT_CENTER,true);
     }
     let (devices,hint)=sysctrl::nearby_bluetooth();
     fill(549,62,49,17,8,0x28ffffff);
-    paint("Refresh",549,62,49,17,8,foreground,DT_CENTER,false);
+    paint("Refresh",549,62,49,17,9,foreground,DT_CENTER,false);
     if devices.is_empty(){
         paint(hint,476,91,118,18,9,muted,DT_LEFT,false);
     }
@@ -287,8 +287,8 @@ unsafe fn draw_compact_home(dc:HDC,dpi:i32,aa:Option<&sysctrl::AaCanvas>,glass:&
         paint("\u{E702}",475,y,14,18,9,if name.connected{connected_fg}else{muted},DT_CENTER,true);
         paint(&name.name,490,y,57,18,9,foreground,DT_LEFT,false);
         let (action,color)=if name.connected{("Disconnect",connected_fg)}
-            else if name.paired{("Connect",bgr(167,209,255))}
-            else{("Pair",bgr(167,209,255))};
+            else if name.paired{("Connect",bgr(145,192,255))}
+            else{("Pair",bgr(145,192,255))};
         paint(action,550,y,44,18,8,color,DT_RIGHT,false);
     }
     if !devices.is_empty() && hint!="Select a device" {
